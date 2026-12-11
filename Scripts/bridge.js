@@ -61,5 +61,70 @@
     send({ type: 'log', level: 'error', msg: 'unhandled rejection: ' + fmt([e.reason]) });
   });
 
+  // ---- Load-time diagnostics (temporary): why do videos and "back" sometimes take 15s?
+  // Times are ms since the last page change (pushState / popstate / page load).
+  try {
+    let navT = performance.now(), navTo = location.pathname + location.search;
+    const since = function () { return Math.round(performance.now() - navT) + 'ms'; };
+    const perf = function () {
+      window.__bytLog('[perf] ' + since() + ' ' + Array.prototype.join.call(arguments, ' '));
+    };
+    const pageChanged = function (how) {
+      const to = location.pathname + location.search;
+      if (to === navTo) return;
+      navT = performance.now(); navTo = to;
+      perf(how + ' -> ' + to.slice(0, 80));
+    };
+    ['pushState', 'replaceState'].forEach(function (name) {
+      const orig = history[name];
+      history[name] = function () {
+        const r = orig.apply(this, arguments);
+        try { pageChanged(name); } catch (e) { /* ignore */ }
+        return r;
+      };
+    });
+    window.addEventListener('popstate', function () { pageChanged('popstate'); });
+    window.addEventListener('pageshow', function (e) { perf('pageshow persisted=' + e.persisted); });
+    document.addEventListener('DOMContentLoaded', function () { perf('DOMContentLoaded'); });
+
+    // Video milestones (capture phase: media events don't bubble).
+    const seen = {};
+    ['loadstart', 'loadedmetadata', 'canplay', 'playing', 'waiting', 'stalled', 'error', 'emptied'].forEach(function (type) {
+      document.addEventListener(type, function (e) {
+        const v = e.target;
+        if (!(v instanceof HTMLMediaElement)) return;
+        const key = type + '|' + navTo;
+        if ((type === 'waiting' || type === 'stalled') && seen[key] && performance.now() - seen[key] < 2000) return;
+        seen[key] = performance.now();
+        const player = v.closest('.html5-video-player');
+        perf('video ' + type + ' ready=' + v.readyState + ' t=' + v.currentTime.toFixed(1) +
+          (player && player.classList.contains('ad-showing') ? ' AD-SHOWING' : '') +
+          (type === 'error' && v.error ? ' code=' + v.error.code : ''));
+      }, true);
+    });
+
+    // Slow network requests (> 1.5s).
+    if (window.PerformanceObserver) {
+      new PerformanceObserver(function (list) {
+        list.getEntries().forEach(function (en) {
+          if (en.duration < 1500) return;
+          let u = en.name;
+          try { const p = new URL(en.name); u = p.host + p.pathname; } catch (e) { /* keep */ }
+          perf('slow request ' + Math.round(en.duration) + 'ms (started +' +
+            Math.round(en.startTime - navT) + 'ms) ' + u.slice(0, 100));
+        });
+      }).observe({ type: 'resource', buffered: false });
+    }
+
+    // Main thread stalls: a 200ms timer that fires much later means JS was busy.
+    let last = performance.now();
+    setInterval(function () {
+      const now = performance.now();
+      const late = now - last - 200;
+      last = now;
+      if (late > 400 && !document.hidden) perf('main thread blocked ~' + Math.round(late) + 'ms');
+    }, 200);
+  } catch (e) { window.__bytLog('[perf] setup failed', e); }
+
   window.__bytLog('bridge loaded, scripts version', window.__BYT_VERSION, location.href);
 })();

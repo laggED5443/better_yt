@@ -68,8 +68,11 @@
   function clean(obj, where) {
     if (!relevant(obj)) return obj;
     const before = removed;
+    const t0 = performance.now();
     try { prune(obj, 0); } catch (e) { log('prune error', e); }
-    if (removed > before) log('removed', removed - before, 'ad entries from', where);
+    const ms = Math.round(performance.now() - t0);
+    if (removed > before) log('removed', removed - before, 'ad entries from', where, 'in', ms + 'ms');
+    else if (ms > 30) log('prune of', where, 'took', ms + 'ms (nothing removed)');
     return obj;
   }
 
