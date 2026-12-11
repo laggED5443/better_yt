@@ -85,6 +85,8 @@
       min-height: 0 !important; padding: 0 !important; margin: 0 !important; top: 0 !important; left: 0 !important; }
     .byt-fs #player-control-container, .byt-fs ytm-custom-control, .byt-fs #player-control-overlay {
       position: absolute !important; z-index: 10 !important; }
+    /* Keep the seek bar out of the iPhone home-bar gesture zone at the bottom edge */
+    .byt-fs #player-control-container { height: calc(100% - 30px) !important; }
     /* Hide the "More videos" button (it covered the exit-fullscreen button). Swiping up still opens the panel. */
     .byt-fs .fullscreen-watch-next-entrypoint-wrapper,
     .byt-fs ytm-fullscreen-related-videos-entry-point-view-model { display: none !important; }
@@ -312,6 +314,44 @@
   window.addEventListener('hashchange', function () { if (fsEl) log('hashchange while fullscreen: ' + location.hash); });
 
   // ---- swipe gestures on the player: up = enter fullscreen, down = exit
+  // ---- exit-fullscreen button: handle the tap ourselves (by position, so it works even if
+  // something transparent covers the button, and YouTube's own toggle can't re-enter).
+  function visible(el) {
+    for (let n = el; n && n !== document.documentElement; n = n.parentElement) {
+      const cs = getComputedStyle(n);
+      if (cs.display === 'none' || cs.visibility === 'hidden' || parseFloat(cs.opacity) < 0.1) return false;
+    }
+    return true;
+  }
+  function exitButtonAt(x, y) {
+    if (!fsEl) return null;
+    const btns = fsEl.querySelectorAll('.fullscreen-icon, button[aria-label*="xit full screen" i]');
+    for (let i = 0; i < btns.length; i++) {
+      const r = btns[i].getBoundingClientRect();
+      if (r.width && x >= r.left - 6 && x <= r.right + 6 && y >= r.top - 6 && y <= r.bottom + 6) {
+        return visible(btns[i]) ? btns[i] : null;
+      }
+    }
+    return null;
+  }
+  let suppressClickUntil = 0;
+  document.addEventListener('touchend', function (e) {
+    if (!fsEl || e.changedTouches.length !== 1) return;
+    const t = e.changedTouches[0];
+    const btn = exitButtonAt(t.clientX, t.clientY);
+    if (!btn) return;
+    if (Math.abs(t.clientX - sx) > 15 || Math.abs(t.clientY - sy) > 15) return; // a drag, not a tap
+    const onTop = document.elementsFromPoint(t.clientX, t.clientY).slice(0, 3).map(describe).join(' > ');
+    suppressClickUntil = Date.now() + 600;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    exit('exit button tapped (onTop=' + onTop + ')');
+  }, { passive: false, capture: true });
+  // Swallow the click that follows, so YouTube's handler doesn't toggle fullscreen back on.
+  document.addEventListener('click', function (e) {
+    if (Date.now() < suppressClickUntil) { e.preventDefault(); e.stopImmediatePropagation(); }
+  }, true);
+
   // Swipes that start on a sheet/menu/dialog (Playback Settings, quality list...) belong to it.
   const SHEETS = '.byt-fs-popup, [role="dialog"], [role="menu"], [role="listbox"], ' +
     '[class*="sheet" i], [class*="popup" i], [class*="menu" i], [class*="dialog" i], [class*="overlay-panel" i]';
