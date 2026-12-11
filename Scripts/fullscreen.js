@@ -470,19 +470,42 @@
     } catch (e) { log('seed failed', e); }
   });
 
+  // Read a request body as text, whatever form it's in (string, bytes, Blob, Request),
+  // un-gzipping it if needed.
+  function bodyKind(b) {
+    if (b == null) return 'none';
+    if (typeof b === 'string') return 'string';
+    return (b.constructor && b.constructor.name) || typeof b;
+  }
+  function gunzipIfNeeded(buf) {
+    const bytes = new Uint8Array(buf);
+    if (bytes.length > 2 && bytes[0] === 0x1f && bytes[1] === 0x8b) {
+      if (!window.DecompressionStream) throw new Error('gzip body, no DecompressionStream');
+      return new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'))).text();
+    }
+    return new TextDecoder().decode(bytes);
+  }
+  let loggedKind = false;
   function requestInfo(input, init) {
-    const url = typeof input === 'string' ? input : (input && input.url) || '';
+    const url = typeof input === 'string' ? input : (input && input.url) || String(input || '');
     if (url.indexOf('/youtubei/v1/browse') < 0) return Promise.resolve(null);
-    let bodyP;
-    if (init && typeof init.body === 'string') bodyP = Promise.resolve(init.body);
-    else if (input && typeof input !== 'string' && input.clone) bodyP = input.clone().text();
-    else return Promise.resolve(null);
-    return bodyP.then(function (text) {
+    const initBody = init && init.body;
+    let bufP;
+    if (typeof initBody === 'string') bufP = Promise.resolve(initBody);
+    else if (initBody != null) bufP = new Response(initBody).arrayBuffer().then(gunzipIfNeeded);
+    else if (input && typeof input !== 'string' && input.clone) bufP = input.clone().arrayBuffer().then(gunzipIfNeeded);
+    else bufP = Promise.resolve('');
+    const kind = initBody != null ? 'init.' + bodyKind(initBody) : (input && input.clone ? 'Request' : 'none');
+    return bufP.then(function (text) {
       const b = JSON.parse(text);
+      if (!loggedKind) { loggedKind = true; log('browse request body: ' + kind + ' ok'); }
       if (b.continuation) return { token: b.continuation };
       if (b.browseId === 'FEwhat_to_watch') return { home: true };
       return null;
-    }).catch(function () { return null; });
+    }).catch(function (e) {
+      log('could not read browse request (' + kind + '): ' + (e && e.message));
+      return null;
+    });
   }
 
   function replay(text) {
@@ -511,6 +534,7 @@
             log('cached new Home feed');
           } else if (isHome() && pageCount < 40) {
             pages[info.token] = text; pageCount++;
+            log('cached feed page ' + pageCount);
           }
         }).catch(function () { /* ignore */ });
         return res;
@@ -550,7 +574,7 @@
         window.scrollTo(0, maxY); // reach the bottom so YouTube loads the next (cached) page
       }
       if (elapsed > 8000) { restoring = false; log('scroll restore gave up at ' + Math.round(window.scrollY) + '/' + Math.round(target)); return; }
-      setTimeout(step, 100);
+      setTimeout(step, 50);
     })();
   }
 

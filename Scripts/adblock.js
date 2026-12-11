@@ -33,34 +33,44 @@
   ]);
 
   let removed = 0;
+  let removedNames = [];  // what the current clean() call removed, for the log
 
-  function isAdItem(item) {
-    if (!item || typeof item !== 'object' || Array.isArray(item)) return false;
+  // Which ad renderer is this array item? (null if it isn't an ad)
+  function adItemName(item) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) return null;
     for (const k in item) {
-      if (AD_RENDERERS.has(k)) return true;
+      if (AD_RENDERERS.has(k)) return k;
     }
     // Home feed wraps ads as richItemRenderer -> content -> adSlotRenderer
     const content = item.richItemRenderer && item.richItemRenderer.content;
     if (content) {
-      for (const k in content) if (AD_RENDERERS.has(k)) return true;
+      for (const k in content) if (AD_RENDERERS.has(k)) return k;
     }
-    return false;
+    return null;
   }
 
-  function prune(node, depth) {
+  // The player's own data (what to play, and its ad schedule). Left alone unless
+  // STRIP_PLAYER_ADS, because changing it makes the player stall.
+  function isPlayerData(node) {
+    return !STRIP_PLAYER_ADS && ('playabilityStatus' in node || 'streamingData' in node);
+  }
+
+  function prune(node, depth, key) {
     if (!node || typeof node !== 'object' || depth > 60) return;
     if (Array.isArray(node)) {
       for (let i = node.length - 1; i >= 0; i--) {
-        if (isAdItem(node[i])) { node.splice(i, 1); removed++; }
-        else prune(node[i], depth + 1);
+        const name = adItemName(node[i]);
+        if (name) { node.splice(i, 1); removed++; removedNames.push(name + '@' + key); }
+        else prune(node[i], depth + 1, key);
       }
       return;
     }
+    if (isPlayerData(node)) return;
     for (const k in node) {
       if (!Object.prototype.hasOwnProperty.call(node, k)) continue;
-      if (AD_KEYS.has(k) || AD_RENDERERS.has(k)) { delete node[k]; removed++; continue; }
+      if (AD_KEYS.has(k) || AD_RENDERERS.has(k)) { delete node[k]; removed++; removedNames.push(k + '@' + key); continue; }
       const v = node[k];
-      if (v && typeof v === 'object') prune(v, depth + 1);
+      if (v && typeof v === 'object') prune(v, depth + 1, k);
     }
   }
 
@@ -72,10 +82,11 @@
   function clean(obj, where) {
     if (!relevant(obj)) return obj;
     const before = removed;
+    removedNames = [];
     const t0 = performance.now();
-    try { prune(obj, 0); } catch (e) { log('prune error', e); }
+    try { prune(obj, 0, 'root'); } catch (e) { log('prune error', e); }
     const ms = Math.round(performance.now() - t0);
-    if (removed > before) log('removed', removed - before, 'ad entries from', where, 'in', ms + 'ms');
+    if (removed > before) log('removed', removed - before, 'ad entries from', where, 'in', ms + 'ms:', removedNames.slice(0, 6).join(', '));
     else if (ms > 30) log('prune of', where, 'took', ms + 'ms (nothing removed)');
     return obj;
   }

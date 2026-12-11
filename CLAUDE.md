@@ -30,7 +30,7 @@ It is not for the App Store. Don't add App Store compliance work.
   - `bridge.js`: forwards console output and errors to native (YouTube's console is capped at 20 messages/s, objects summarized shallowly). Provides `window.__bytLog` and `window.__bytSend`.
   - `adblock.js`:
     - Layer 2 prunes ad keys and renderers from `JSON.parse`, `Response.json` and the `ytInitialPlayerResponse` / `ytInitialData` setters. JSON text with none of the ad key names (`AD_TEXT` regex) skips the walk.
-    - `STRIP_PLAYER_ADS` (false since v13, an experiment): stripping `adPlacements`/`playerAds`/`adSlots` from the player response made the player wait 3–16 s before requesting video. While it's false, video ads are left to layer 3.
+    - `STRIP_PLAYER_ADS` (false since v13, an experiment): stripping `adPlacements`/`playerAds`/`adSlots` from the player response made the player wait 3–16 s before requesting video. While it's false, the player's own data (objects with `playabilityStatus`/`streamingData`) is not pruned at all, since even removing `adSlotRenderer` items there triggers the stall. Video ads are left to layer 3.
     - Layer 3 mutes and skips any ad that still plays (`.ad-showing`).
     - Cosmetic CSS hides leftover ad containers.
   - `fullscreen.js`:
@@ -45,7 +45,7 @@ It is not for the App Store. Don't add App Store compliance work.
       - On `/watch` in portrait, swipe down goes back (`history.back()`). m.youtube has no mini-player, so the video stops. CSS `touch-action: pan-x` on the player (class `html.byt-watch`) keeps the drag from triggering pull-to-refresh. Don't use a non-passive `touchmove` listener for this: it makes every scroll and Shorts swipe wait on the page's JS.
       - On `/shorts` (class `html.byt-shorts`), `overscroll-behavior-y: none` stops a pull on the first short from triggering pull-to-refresh.
     - `popstate` exits fullscreen only if the video or path changed; YouTube's menus push history entries too.
-    - Home feed section (`[feed]`, at the end of the file): caches the Home feed responses (first page from `ytInitialData` or a `FEwhat_to_watch` browse fetch, later pages by continuation token). For 3 s after a back navigation (`popstate`) to Home, it answers YouTube's feed fetch from that cache, then restores the scroll position saved at your last touch on Home. If Home is empty 4 s later, it reloads the page.
+    - Home feed section (`[feed]`, at the end of the file): caches the Home feed responses (first page from `ytInitialData` or a `FEwhat_to_watch` browse fetch, later pages by continuation token). Browse request bodies may be binary or gzip, so they're decoded before reading. For 3 s after a back navigation (`popstate`) to Home, it answers YouTube's feed fetch from that cache, then restores the scroll position saved at your last touch on Home. If Home is empty 4 s later, it reloads the page.
     - Exposes `window.__bytExitFullscreen` and `window.__bytDiagnose`. The log records why each exit happened and what's on top of the key buttons.
   - `version.txt`: shown in the debug overlay.
 
