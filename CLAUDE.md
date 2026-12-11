@@ -32,6 +32,8 @@ It is not for the App Store. Don't add App Store compliance work.
     - Layer 2 prunes ad keys and renderers from `JSON.parse`, `Response.json` and the `ytInitialPlayerResponse` / `ytInitialData` setters. JSON text with none of the ad key names (`AD_TEXT` regex) skips the walk.
     - `STRIP_PLAYER_ADS` (false since v13, an experiment): stripping `adPlacements`/`playerAds`/`adSlots` from the player response made the player wait 3–16 s before requesting video. While it's false, the player's own data (objects with `playabilityStatus`/`streamingData`) is not pruned at all, since even removing `adSlotRenderer` items there triggers the stall. Video ads are left to layer 3.
     - Layer 3 mutes and skips any ad that still plays (`.ad-showing`).
+    - Ad/tracking URLs (same patterns as ContentRules.json) requested via `fetch` get a fake 204 and `sendBeacon` returns true, so they never reach the network blocker (v15 experiment: blocked pings seemed to stall the player after an ad). XHR and `<img>` ones are only logged (`[adnet]`).
+    - Watchdog: on `/watch`, if the main video has no data 6 s after `loadstart`, it calls `playVideo()`; at 12 s it calls `loadVideoById`.
     - Cosmetic CSS hides leftover ad containers.
   - `fullscreen.js`:
     - Shims the Fullscreen API and `HTMLVideoElement.webkitEnterFullscreen` with a CSS fake fullscreen (`.byt-fs`).

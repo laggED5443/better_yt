@@ -127,6 +127,92 @@
   trap('ytInitialPlayerResponse');
   trap('ytInitialData');
 
+  // --- Ad/tracking requests (v15 experiment). App/ContentRules.json blocks these at the
+  // network level, which makes the request fail. The player seems to wait several seconds
+  // (or forever) after an ad when its ad pings fail, so answer them here with an empty
+  // "204 No Content" before they reach the blocker, and log every one so we can see them.
+  const AD_URL = /doubleclick\.net|googlesyndication\.com|googleadservices\.com|youtube\.com\/(pagead\/|api\/stats\/ads|ptracking|get_midroll_)/;
+  const adNetCounts = {};
+  function adNetLog(via, url, what) {
+    let key = url;
+    try { const u = new URL(url, location.href); key = u.host + u.pathname; } catch (e) { /* keep */ }
+    key = key.slice(0, 90);
+    adNetCounts[key] = (adNetCounts[key] || 0) + 1;
+    if (adNetCounts[key] <= 3) log('[adnet] ' + via + ' ' + key + ' -> ' + what);
+  }
+  const origFetch = window.fetch;
+  window.fetch = function (input) {
+    try {
+      const url = typeof input === 'string' ? input : (input && input.url) || String(input || '');
+      if (AD_URL.test(url)) {
+        adNetLog('fetch', url, 'stubbed 204');
+        return Promise.resolve(new Response(null, { status: 204 }));
+      }
+    } catch (e) { /* fall through */ }
+    return origFetch.apply(window, arguments);
+  };
+  try {
+    const origBeacon = navigator.sendBeacon && navigator.sendBeacon.bind(navigator);
+    if (origBeacon) {
+      navigator.sendBeacon = function (url) {
+        if (AD_URL.test(String(url))) { adNetLog('beacon', String(url), 'stubbed'); return true; }
+        return origBeacon.apply(null, arguments);
+      };
+    }
+  } catch (e) { log('beacon hook failed', e); }
+  const origXhrOpen = XMLHttpRequest.prototype.open;
+  XMLHttpRequest.prototype.open = function (method, url) {
+    try { if (AD_URL.test(String(url))) adNetLog('xhr', String(url), 'blocked by network rules'); } catch (e) { /* ignore */ }
+    return origXhrOpen.apply(this, arguments);
+  };
+  try {
+    const srcDesc = Object.getOwnPropertyDescriptor(HTMLImageElement.prototype, 'src');
+    Object.defineProperty(HTMLImageElement.prototype, 'src', {
+      configurable: true, enumerable: srcDesc.enumerable,
+      get: function () { return srcDesc.get.call(this); },
+      set: function (v) {
+        try { if (AD_URL.test(String(v))) adNetLog('img', String(v), 'blocked by network rules'); } catch (e) { /* ignore */ }
+        srcDesc.set.call(this, v);
+      },
+    });
+  } catch (e) { log('img hook failed', e); }
+
+  // --- Stuck-player watchdog: on /watch, if the main video started loading but has no data
+  // after 6s (and no ad is showing), nudge the player; after 12s, reload the video in place.
+  let watchLoad = null;
+  function mainPlayer() { return document.querySelector('#movie_player'); }
+  document.addEventListener('loadstart', function (e) {
+    const v = e.target;
+    if (!(v instanceof HTMLVideoElement) || location.pathname !== '/watch') return;
+    const p = v.closest('#movie_player');
+    if (!p || p.classList.contains('ad-showing')) return;
+    const token = {};
+    watchLoad = token;
+    const vid = new URLSearchParams(location.search).get('v');
+    [6000, 12000].forEach(function (ms, i) {
+      setTimeout(function () {
+        if (watchLoad !== token || location.pathname !== '/watch' || v.readyState > 0) return;
+        const player = mainPlayer();
+        if (!player || player.classList.contains('ad-showing')) return;
+        let state = '?';
+        try { state = player.getPlayerState ? player.getPlayerState() : 'no api'; } catch (err) { state = 'err'; }
+        if (i === 0) {
+          log('[watchdog] video stuck ' + ms + 'ms after loadstart (playerState=' + state + '), calling playVideo()');
+          try { player.playVideo && player.playVideo(); } catch (err) { log('[watchdog] playVideo failed', err); }
+        } else {
+          log('[watchdog] still stuck (playerState=' + state + '), reloading video ' + vid);
+          try {
+            if (player.loadVideoById && vid) player.loadVideoById(vid);
+            else location.reload();
+          } catch (err) { log('[watchdog] reload failed', err); location.reload(); }
+        }
+      }, ms);
+    });
+  }, true);
+  document.addEventListener('loadedmetadata', function (e) {
+    if (watchLoad && e.target instanceof HTMLVideoElement && e.target.closest('#movie_player')) watchLoad = null;
+  }, true);
+
   // --- Layer 3: if an ad plays anyway, mute it, jump to its end and press Skip.
   const SKIP_BUTTONS = '.ytp-ad-skip-button, .ytp-ad-skip-button-modern, .ytp-skip-ad-button, .ytp-ad-skip-button-container button';
   let adStart = 0, mutedByUs = null;
