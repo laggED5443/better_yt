@@ -103,18 +103,63 @@
       }, true);
     });
 
-    // Slow network requests (> 1.5s).
+    // Network requests. In the first 6s after opening a /watch page every request is logged
+    // (images skipped), to see what the player waits on. Otherwise: youtubei API calls
+    // (e.g. browse = feed fetched again) and anything slower than 1.5s.
     if (window.PerformanceObserver) {
       new PerformanceObserver(function (list) {
         list.getEntries().forEach(function (en) {
-          if (en.duration < 1500) return;
-          let u = en.name;
-          try { const p = new URL(en.name); u = p.host + p.pathname; } catch (e) { /* keep */ }
-          perf('slow request ' + Math.round(en.duration) + 'ms (started +' +
-            Math.round(en.startTime - navT) + 'ms) ' + u.slice(0, 100));
+          let host = '', path = en.name;
+          try { const p = new URL(en.name); host = p.host; path = p.pathname; } catch (e) { /* keep */ }
+          const start = Math.round(en.startTime - navT);
+          const watchWindow = navTo.indexOf('/watch') === 0 && start >= -500 && start < 6000;
+          const api = path.indexOf('/youtubei/') === 0;
+          const image = en.initiatorType === 'img' || /ytimg|ggpht/.test(host);
+          if (!(api || en.duration >= 1500 || (watchWindow && !image))) return;
+          perf('req +' + start + 'ms took ' + Math.round(en.duration) + 'ms ' +
+            (/googlevideo/.test(host) ? 'googlevideo' : host) + path.slice(0, 70));
         });
       }).observe({ type: 'resource', buffered: false });
     }
+
+    // Did going back to Home keep the same feed? Compare the first videos before/after.
+    const feedIds = function () {
+      const ids = [];
+      const links = document.querySelectorAll('a[href*="/watch?v="]');
+      for (let i = 0; i < links.length && ids.length < 3; i++) {
+        if (!links[i].getClientRects().length) continue; // hidden (e.g. the old watch page)
+        const m = /[?&]v=([\w-]+)/.exec(links[i].getAttribute('href'));
+        if (m && ids.indexOf(m[1]) < 0) ids.push(m[1]);
+      }
+      return ids.join(',');
+    };
+    let homeFeed = '';
+    const isHome = function () { return location.pathname === '/'; };
+    let wasHome = isHome();
+    const checkHome = function () {
+      const nowHome = isHome();
+      if (!wasHome && nowHome && homeFeed) {
+        const before = homeFeed;
+        setTimeout(function () {
+          const after = feedIds();
+          perf('home feed ' + (after === before ? 'KEPT' : 'RELOADED') + ' before=' + before + ' after=' + after);
+        }, 2000);
+      }
+      wasHome = nowHome;
+    };
+    ['pushState', 'replaceState'].forEach(function (name) {
+      const orig = history[name];
+      history[name] = function () {
+        const r = orig.apply(this, arguments);
+        try { checkHome(); } catch (e) { /* ignore */ }
+        return r;
+      };
+    });
+    window.addEventListener('popstate', checkHome);
+    // snapshot the feed whenever you touch Home (i.e. right before tapping a video)
+    document.addEventListener('touchstart', function () {
+      if (isHome()) { try { homeFeed = feedIds() || homeFeed; } catch (e) { /* ignore */ } }
+    }, { passive: true, capture: true });
 
     // Main thread stalls: a 200ms timer that fires much later means JS was busy.
     let last = performance.now();
