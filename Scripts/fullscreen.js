@@ -366,6 +366,33 @@
     sx = e.touches[0].clientX; sy = e.touches[0].clientY; st = Date.now();
   }, { passive: true, capture: true });
 
+  // On the watch page, a downward drag on the player must not scroll the page
+  // (that triggers the app's pull-to-refresh and reloads the video).
+  document.addEventListener('touchmove', function (e) {
+    if (!startPlayer || fsEl || location.pathname !== '/watch' || e.touches.length !== 1) return;
+    const dx = e.touches[0].clientX - sx, dy = e.touches[0].clientY - sy;
+    if (dy > 0 && dy >= Math.abs(dx)) e.preventDefault();
+  }, { passive: false, capture: true });
+
+  // Portrait swipe down on the player: go back to the previous page and let the
+  // video continue in YouTube's mini-player (like the YouTube app).
+  function minimizePlayer() {
+    const btn = document.querySelector('button[aria-label*="inimize" i], .player-minimize-button, button[aria-label*="ollapse" i]');
+    if (btn && visible(btn)) {
+      log('minimize via button ' + describe(btn));
+      btn.click();
+    } else {
+      log('minimize via history.back()');
+      history.back();
+    }
+    setTimeout(function () {
+      const mini = document.querySelector('ytm-miniplayer, [class*="miniplayer" i], [class*="mini-player" i]');
+      const v = document.querySelector('video');
+      log('after minimize: path=' + location.pathname + ' miniplayer=' + describe(mini) +
+        ' video=' + (v ? (v.paused ? 'paused' : 'playing') + ' rect=' + rect(v) : 'none'));
+    }, 1500);
+  }
+
   document.addEventListener('touchend', function (e) {
     const player = startPlayer;
     startPlayer = null;
@@ -378,6 +405,8 @@
       const btn = document.querySelector('.fullscreen-icon, button.ytp-fullscreen-button, button[aria-label*="ull screen"]');
       if (btn) btn.click();
       if (!fsEl) enter(player);
+    } else if (dy > 0 && !fsEl && location.pathname === '/watch') {
+      minimizePlayer();
     } else if (dy < 0 && fsEl) {
       relatedOpen = true; // YouTube opens its "More videos" panel on swipe up
     } else if (dy > 0 && fsEl) {
