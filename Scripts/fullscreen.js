@@ -36,7 +36,12 @@
       width: 100vw !important; height: 100vh !important; height: 100dvh !important;
       max-width: none !important; max-height: none !important; min-height: 0 !important;
       margin: 0 !important; padding: 0 !important;
-      z-index: 2147483647 !important; background: #000 !important; transform: none !important; }
+      z-index: 2147483000 !important; background: #000 !important; transform: none !important; }
+    /* menus/sheets YouTube opens elsewhere in the page must sit above the fullscreen player */
+    html.byt-fs-active .byt-fs-popup,
+    html.byt-fs-active :is(bottom-sheet-container, ytm-bottom-sheet-renderer, .bottom-sheet-container,
+      ytm-menu-popup-renderer, ytm-dialog, .dialog-container, ytm-popup-container, #popup-container,
+      .player-settings-menu) { z-index: 2147483647 !important; }
     .byt-fs #player, .byt-fs .player-size, .byt-fs #movie_player, .byt-fs .html5-video-player,
     .byt-fs .html5-video-container, .byt-fs #player-control-container, .byt-fs ytm-custom-control,
     .byt-fs #player-control-overlay {
@@ -112,8 +117,40 @@
       const chain = [];
       for (let a = fsEl && fsEl.parentElement; a && a !== document.documentElement && chain.length < 8; a = a.parentElement) chain.push(describe(a));
       lines.push('ancestors=' + chain.join(' < '));
+      // What is on top of the important buttons? (finds things covering them)
+      document.querySelectorAll(BUTTONS).forEach(function (b) {
+        const r = b.getBoundingClientRect();
+        if (!r.width || !r.height) return;
+        const stack = document.elementsFromPoint(r.left + r.width / 2, r.top + r.height / 2).slice(0, 4).map(describe);
+        lines.push('button ' + describe(b) + ' label="' + (b.getAttribute('aria-label') || '') + '" rect=' + rect(b) +
+          ' onTop=' + stack.join(' > '));
+      });
       log(lines.join('\n  '));
     } catch (e) { log('diagnose failed', e); }
+  }
+
+  const BUTTONS = '.fullscreen-icon, button.ytp-fullscreen-button, button[aria-label*="ull screen"], ' +
+    'button[aria-label*="ettings"], .player-settings-icon, [aria-label*="ore videos"]';
+
+  function callerStack() {
+    return (new Error().stack || '').split('\n').slice(2, 6).map(function (s) { return s.trim().slice(0, 120); }).join(' | ');
+  }
+
+  // While fullscreen: anything YouTube adds to <body> (settings sheet, menus) is lifted
+  // above the player, and logged so we can see what it is.
+  const popupObserver = new MutationObserver(function (records) {
+    if (!fsEl) return;
+    records.forEach(function (r) {
+      r.addedNodes.forEach(function (n) {
+        if (n.nodeType !== 1) return;
+        n.classList.add('byt-fs-popup');
+        log('popup added while fullscreen: ' + describe(n));
+      });
+    });
+  });
+  function watchBody(on) {
+    if (on && document.body) popupObserver.observe(document.body, { childList: true });
+    else popupObserver.disconnect();
   }
 
   function fire(target) {
@@ -130,8 +167,8 @@
   function enter(requested) {
     const target = pickTarget(requested);
     if (!target) { log('enter: no player element'); return; }
-    if (fsEl === target) return;
-    if (fsEl) exit();
+    if (fsEl === target) { log('enter ignored: already fullscreen'); return; }
+    if (fsEl) exit('switching target');
     savedScroll = window.scrollY;
     window.scrollTo(0, 0);
     reqEl = requested || target;
@@ -145,12 +182,15 @@
     const aspect = videoAspect(target);
     send({ type: 'fullscreen', fs: true, landscape: aspect > 1.05 });
     log('enter requested=' + describe(requested) + ' target=' + describe(target) + ' aspect=' + aspect.toFixed(2));
+    watchBody(true);
     fire(reqEl);
     setTimeout(function () { diagnose('after enter (1.5s)'); }, 1500);
   }
 
-  function exit() {
+  function exit(reason) {
     if (!fsEl) return;
+    log('exit because: ' + (reason || 'unknown'));
+    watchBody(false);
     const el = reqEl || fsEl;
     fsEl.classList.remove('byt-fs');
     fsEl = null;
@@ -159,11 +199,10 @@
     document.documentElement.classList.remove('byt-fs-active');
     lockViewport(false);
     send({ type: 'fullscreen', fs: false });
-    log('exit');
     fire(el);
     setTimeout(function () { window.scrollTo(0, savedScroll); }, 400);
   }
-  window.__bytExitFullscreen = exit; // called by the app (e.g. on navigation)
+  window.__bytExitFullscreen = function () { exit('app (navigation)'); };
   window.__bytDiagnose = function () { diagnose('manual'); };
 
   // ---- replace the Fullscreen API
@@ -182,15 +221,15 @@
   Element.prototype.requestFullscreen = function () { enter(this); return Promise.resolve(); };
   Element.prototype.webkitRequestFullscreen = function () { enter(this); };
   Element.prototype.webkitRequestFullScreen = Element.prototype.webkitRequestFullscreen;
-  D.exitFullscreen = function () { exit(); return Promise.resolve(); };
-  D.webkitExitFullscreen = function () { exit(); };
+  D.exitFullscreen = function () { exit('page called exitFullscreen: ' + callerStack()); return Promise.resolve(); };
+  D.webkitExitFullscreen = function () { exit('page called webkitExitFullscreen: ' + callerStack()); };
   D.webkitCancelFullScreen = D.webkitExitFullscreen;
 
   // Block the hand-off to Apple's native video player.
   const V = HTMLVideoElement.prototype;
   V.webkitEnterFullscreen = function () { enter(this.closest(PLAYER) || this.parentElement); };
   V.webkitEnterFullScreen = V.webkitEnterFullscreen;
-  V.webkitExitFullscreen = function () { exit(); };
+  V.webkitExitFullscreen = function () { exit('video.webkitExitFullscreen: ' + callerStack()); };
   V.webkitExitFullScreen = V.webkitExitFullscreen;
   getter(V, 'webkitSupportsFullscreen', function () { return true; });
   getter(V, 'webkitDisplayingFullscreen', function () { return !!fsEl; });
@@ -219,8 +258,9 @@
   } catch (e) { log('orientation shim failed', e); }
 
   // Leave fullscreen if the player disappears (in-app navigation, back gesture...).
-  setInterval(function () { if (fsEl && !fsEl.isConnected) exit(); }, 1000);
-  window.addEventListener('popstate', function () { if (fsEl) exit(); });
+  setInterval(function () { if (fsEl && !fsEl.isConnected) exit('player removed from page'); }, 1000);
+  window.addEventListener('popstate', function () { if (fsEl) exit('popstate (back navigation)'); });
+  window.addEventListener('hashchange', function () { if (fsEl) log('hashchange while fullscreen: ' + location.hash); });
 
   // ---- swipe gestures on the player: up = enter fullscreen, down = exit
   let sx = 0, sy = 0, st = 0, startPlayer = null;
@@ -245,7 +285,7 @@
       if (btn) btn.click();
       if (!fsEl) enter(player);
     } else if (dy > 0 && fsEl) {
-      exit();
+      exit('swipe down');
     }
   }, { passive: true, capture: true });
 
