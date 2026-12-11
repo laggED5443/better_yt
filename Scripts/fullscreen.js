@@ -24,6 +24,24 @@
   let reqEl = null;  // element YouTube asked to fullscreen (what fullscreenElement reports)
   let savedScroll = 0;
   let savedViewport = null;
+  let fsPageKey = '';
+  let relatedOpen = false; // user swiped up in fullscreen -> YouTube's "More videos" panel is open
+
+  function pageKey() {
+    return location.pathname + '|' + (new URLSearchParams(location.search).get('v') || '');
+  }
+
+  // Is YouTube's fullscreen "More videos" panel showing? (the small entry-point button doesn't count)
+  function relatedPanelVisible() {
+    const els = document.querySelectorAll('[class*="RelatedVideos"], [class*="relatedVideos"], [class*="related-videos"], [class*="WatchNext"], [class*="watch-next"]');
+    for (let i = 0; i < els.length; i++) {
+      const el = els[i];
+      if (/EntryPoint|entrypoint/.test(el.className)) continue;
+      const r = el.getBoundingClientRect();
+      if (r.height > 120 && r.width > 120 && r.bottom > 0 && r.top < innerHeight) return true;
+    }
+    return false;
+  }
 
   // ---- CSS for the fake fullscreen
   const style = document.createElement('style');
@@ -49,6 +67,9 @@
       min-height: 0 !important; padding: 0 !important; margin: 0 !important; top: 0 !important; left: 0 !important; }
     .byt-fs #player-control-container, .byt-fs ytm-custom-control, .byt-fs #player-control-overlay {
       position: absolute !important; z-index: 10 !important; }
+    /* "More videos" entry point sits on top of the exit-fullscreen button; slide it left of it */
+    .byt-fs .fullscreen-watch-next-entrypoint-wrapper,
+    .byt-fs ytm-fullscreen-related-videos-entry-point-view-model { transform: translateX(-64px) !important; }
     .byt-fs video { width: 100% !important; height: 100% !important; left: 0 !important; top: 0 !important;
       object-fit: contain !important; }
   `;
@@ -142,7 +163,7 @@
     if (!fsEl) return;
     records.forEach(function (r) {
       r.addedNodes.forEach(function (n) {
-        if (n.nodeType !== 1) return;
+        if (n.nodeType !== 1 || /^(STYLE|SCRIPT|LINK|META)$/.test(n.tagName)) return;
         n.classList.add('byt-fs-popup');
         log('popup added while fullscreen: ' + describe(n));
       });
@@ -173,6 +194,8 @@
     window.scrollTo(0, 0);
     reqEl = requested || target;
     fsEl = target;
+    fsPageKey = pageKey();
+    relatedOpen = false;
     lockViewport(true);
     target.classList.add('byt-fs');
     for (let a = target.parentElement; a && a !== document.documentElement; a = a.parentElement) {
@@ -259,7 +282,13 @@
 
   // Leave fullscreen if the player disappears (in-app navigation, back gesture...).
   setInterval(function () { if (fsEl && !fsEl.isConnected) exit('player removed from page'); }, 1000);
-  window.addEventListener('popstate', function () { if (fsEl) exit('popstate (back navigation)'); });
+  // YouTube also pushes/pops history entries when opening menus (e.g. Playback Settings),
+  // so only leave fullscreen if the page actually moved away from this video.
+  window.addEventListener('popstate', function () {
+    if (!fsEl) return;
+    if (pageKey() !== fsPageKey) exit('navigated away (' + fsPageKey + ' -> ' + pageKey() + ')');
+    else log('popstate ignored (same video, probably a menu)');
+  });
   window.addEventListener('hashchange', function () { if (fsEl) log('hashchange while fullscreen: ' + location.hash); });
 
   // ---- swipe gestures on the player: up = enter fullscreen, down = exit
@@ -284,7 +313,16 @@
       const btn = document.querySelector('.fullscreen-icon, button.ytp-fullscreen-button, button[aria-label*="ull screen"]');
       if (btn) btn.click();
       if (!fsEl) enter(player);
+    } else if (dy < 0 && fsEl) {
+      relatedOpen = true; // YouTube opens its "More videos" panel on swipe up
     } else if (dy > 0 && fsEl) {
+      // A swipe down that closes the "More videos" panel must not also exit fullscreen.
+      const panel = relatedPanelVisible();
+      if (relatedOpen || panel) {
+        log('swipe down closed More videos (panel=' + panel + ', flag=' + relatedOpen + '), staying fullscreen');
+        relatedOpen = false;
+        return;
+      }
       exit('swipe down');
     }
   }, { passive: true, capture: true });
