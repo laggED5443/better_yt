@@ -231,7 +231,7 @@
   // --- Layer 3: if an ad plays anyway, mute it and fast-forward it at 16x (and press Skip).
   // Jumping straight to the end skipped the progress events the player expects and left
   // the real video stuck "unstarted" after some ads; playing it fast lets it finish normally.
-  // If the fast-forward doesn't take within 4s, fall back to jumping to the end.
+  // Long ads are also stepped through their quarter marks (see below).
   const SKIP_BUTTONS = '.ytp-ad-skip-button, .ytp-ad-skip-button-modern, .ytp-skip-ad-button, .ytp-ad-skip-button-container button';
   let adStart = 0, adVideo = null, savedMuted = false, savedRate = 1;
   function fastForward(video) {
@@ -269,10 +269,19 @@
       if (performance.now() - adStart < 400) log('ad playback rate set to ' + r);
     }
     if (video.paused) { try { video.play(); } catch (e) { /* ignore */ } }
-    if (performance.now() - adStart > 4000 && isFinite(video.duration) && video.duration > 0 &&
-        video.currentTime < video.duration - 0.5) {
-      log('fast-forward too slow, jumping to ad end');
-      video.currentTime = video.duration - 0.1;
+    // Long ads: once it's really playing, step through 25% / 50% / 75% / last second, one
+    // step per tick, so the player still sees every progress milestone (a single jump to
+    // the end skipped them and could leave the real video stuck).
+    const d = video.duration;
+    if (isFinite(d) && d > 3 && video.currentTime > 0.3 && !video.seeking) {
+      const marks = [0.25, 0.5, 0.75].map(function (f) { return d * f + 0.2; }).concat([d - 1]);
+      for (let i = 0; i < marks.length; i++) {
+        if (video.currentTime < marks[i] - 0.3) {
+          video.currentTime = marks[i];
+          if (i === 0) log('stepping through a ' + Math.round(d) + 's ad');
+          break;
+        }
+      }
     }
     document.querySelectorAll(SKIP_BUTTONS).forEach(function (b) { b.click(); });
   }, 250);

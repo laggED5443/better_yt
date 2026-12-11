@@ -459,6 +459,10 @@
   let backAt = 0;           // time of the last back navigation to Home
   let savedY = 0;           // Home scroll position when you last touched it
   let restoring = false;
+  let reusedPages = 0;
+  // Restoring very far down renders a huge feed at once; past this the page ran out of
+  // memory and iOS killed it. Deeper than this, we restore to this depth instead.
+  const MAX_RESTORE_Y = 25000;
 
   // Seed from the feed embedded in the page on first load (no fetch happens then).
   document.addEventListener('DOMContentLoaded', function () {
@@ -521,7 +525,7 @@
         return replay(home);
       }
       if (info && info.token && pages[info.token] && (restoring || performance.now() - backAt < 15000)) {
-        log('reusing cached feed page');
+        reusedPages++;
         return replay(pages[info.token]);
       }
       const p = origFetch.apply(window, args);
@@ -532,9 +536,8 @@
           if (info.home) {
             home = text; pages = {}; pageCount = 0;
             log('cached new Home feed');
-          } else if (isHome() && pageCount < 40) {
+          } else if (isHome() && pageCount < 30) {
             pages[info.token] = text; pageCount++;
-            log('cached feed page ' + pageCount);
           }
         }).catch(function () { /* ignore */ });
         return res;
@@ -556,8 +559,9 @@
   }, { passive: true, capture: true });
 
   function restoreScroll() {
-    const target = savedY;
+    const target = Math.min(savedY, MAX_RESTORE_Y);
     if (target < 50) return;
+    reusedPages = 0;
     restoring = true;
     const t0 = performance.now();
     let doneAt = 0;
@@ -567,7 +571,7 @@
       const maxY = document.documentElement.scrollHeight - innerHeight;
       if (maxY >= target) {
         if (Math.abs(window.scrollY - target) > 5) window.scrollTo(0, target);
-        if (!doneAt) { doneAt = performance.now(); log('restored scroll to ' + Math.round(target) + ' in ' + Math.round(elapsed) + 'ms'); }
+        if (!doneAt) { doneAt = performance.now(); log('restored scroll to ' + Math.round(target) + (savedY > target ? ' (capped, was ' + Math.round(savedY) + ')' : '') + ' in ' + Math.round(elapsed) + 'ms, ' + reusedPages + ' cached pages'); }
         // YouTube sometimes jumps back to the top while it finishes rendering: hold briefly.
         if (performance.now() - doneAt > 1200) { restoring = false; return; }
       } else {

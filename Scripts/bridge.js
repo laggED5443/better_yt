@@ -115,7 +115,10 @@
           const watchWindow = navTo.indexOf('/watch') === 0 && start >= -500 && start < 6000;
           const api = path.indexOf('/youtubei/') === 0;
           const image = en.initiatorType === 'img' || /ytimg|ggpht/.test(host);
-          if (!(api || en.duration >= 1500 || (watchWindow && !image))) return;
+          // (all-requests logging in the watch window is off now; flip to re-enable)
+          const ALL_IN_WATCH_WINDOW = false;
+          if (/\/youtubei\/v1\/(log_event|att\/|guide)/.test(path)) return;
+          if (!(api || en.duration >= 1500 || (ALL_IN_WATCH_WINDOW && watchWindow && !image))) return;
           perf('req +' + start + 'ms took ' + Math.round(en.duration) + 'ms ' +
             (/googlevideo/.test(host) ? 'googlevideo' : host) + path.slice(0, 70));
         });
