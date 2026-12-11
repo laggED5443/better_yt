@@ -2,7 +2,7 @@
 // App/ContentRules.json.
 //
 // Layer 2: strip ad data out of YouTube's own JSON before the player or feed reads it.
-// Layer 3: if an ad still starts playing, jump to its end and press "Skip".
+// Layer 3: if an ad still starts playing, mute it, fast-forward it and press "Skip".
 //
 // When YouTube changes things, this is the file to edit. See README "Fixing the ad blocker".
 (function () {
@@ -162,7 +162,16 @@
   } catch (e) { log('beacon hook failed', e); }
   const origXhrOpen = XMLHttpRequest.prototype.open;
   XMLHttpRequest.prototype.open = function (method, url) {
-    try { if (AD_URL.test(String(url))) adNetLog('xhr', String(url), 'blocked by network rules'); } catch (e) { /* ignore */ }
+    try {
+      if (AD_URL.test(String(url))) {
+        // Point it at an empty data: URL so it "succeeds" instead of being blocked.
+        adNetLog('xhr', String(url), 'answered empty');
+        const args = Array.prototype.slice.call(arguments);
+        args[0] = 'GET';
+        args[1] = 'data:text/plain,';
+        return origXhrOpen.apply(this, args);
+      }
+    } catch (e) { /* fall through */ }
     return origXhrOpen.apply(this, arguments);
   };
   try {
@@ -171,7 +180,13 @@
       configurable: true, enumerable: srcDesc.enumerable,
       get: function () { return srcDesc.get.call(this); },
       set: function (v) {
-        try { if (AD_URL.test(String(v))) adNetLog('img', String(v), 'blocked by network rules'); } catch (e) { /* ignore */ }
+        try {
+          if (AD_URL.test(String(v))) {
+            // A blank 1x1 GIF loads fine, so the ping "succeeds" and never reaches the blocker.
+            adNetLog('img', String(v), 'answered blank gif');
+            v = 'data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==';
+          }
+        } catch (e) { /* ignore */ }
         srcDesc.set.call(this, v);
       },
     });
@@ -213,24 +228,50 @@
     if (watchLoad && e.target instanceof HTMLVideoElement && e.target.closest('#movie_player')) watchLoad = null;
   }, true);
 
-  // --- Layer 3: if an ad plays anyway, mute it, jump to its end and press Skip.
+  // --- Layer 3: if an ad plays anyway, mute it and fast-forward it at 16x (and press Skip).
+  // Jumping straight to the end skipped the progress events the player expects and left
+  // the real video stuck "unstarted" after some ads; playing it fast lets it finish normally.
+  // If the fast-forward doesn't take within 4s, fall back to jumping to the end.
   const SKIP_BUTTONS = '.ytp-ad-skip-button, .ytp-ad-skip-button-modern, .ytp-skip-ad-button, .ytp-ad-skip-button-container button';
-  let adStart = 0, mutedByUs = null;
+  let adStart = 0, adVideo = null, savedMuted = false, savedRate = 1;
+  function fastForward(video) {
+    const rates = [16, 8, 4, 2];
+    for (let i = 0; i < rates.length; i++) {
+      try { video.playbackRate = rates[i]; if (video.playbackRate === rates[i]) return rates[i]; } catch (e) { /* try lower */ }
+    }
+    return video.playbackRate;
+  }
   setInterval(function () {
     const player = document.querySelector('#movie_player.ad-showing, .html5-video-player.ad-showing');
     if (!player) {
       if (adStart) {
         log('ad gone after', Math.round(performance.now() - adStart) + 'ms');
         adStart = 0;
-        if (mutedByUs) { mutedByUs.muted = false; }
-        mutedByUs = null;
+        if (adVideo) {
+          try { adVideo.playbackRate = savedRate; adVideo.muted = savedMuted; } catch (e) { /* ignore */ }
+        }
+        adVideo = null;
       }
       return;
     }
     const video = player.querySelector('video');
-    if (!adStart) { adStart = performance.now(); log('ad showing -> skipping (layer 3)'); }
-    if (video && !video.muted) { video.muted = true; mutedByUs = video; }
-    if (video && isFinite(video.duration) && video.duration > 0 && video.currentTime < video.duration - 0.2) {
+    if (!video) return;
+    if (!adStart) {
+      adStart = performance.now();
+      adVideo = video;
+      savedMuted = video.muted;
+      savedRate = video.playbackRate > 2 ? 1 : (video.playbackRate || 1);
+      log('ad showing -> fast-forwarding (layer 3)');
+    }
+    if (!video.muted) video.muted = true;
+    if (video.playbackRate < 2) {
+      const r = fastForward(video);
+      if (performance.now() - adStart < 400) log('ad playback rate set to ' + r);
+    }
+    if (video.paused) { try { video.play(); } catch (e) { /* ignore */ } }
+    if (performance.now() - adStart > 4000 && isFinite(video.duration) && video.duration > 0 &&
+        video.currentTime < video.duration - 0.5) {
+      log('fast-forward too slow, jumping to ad end');
       video.currentTime = video.duration - 0.1;
     }
     document.querySelectorAll(SKIP_BUTTONS).forEach(function (b) { b.click(); });

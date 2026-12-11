@@ -31,8 +31,8 @@ It is not for the App Store. Don't add App Store compliance work.
   - `adblock.js`:
     - Layer 2 prunes ad keys and renderers from `JSON.parse`, `Response.json` and the `ytInitialPlayerResponse` / `ytInitialData` setters. JSON text with none of the ad key names (`AD_TEXT` regex) skips the walk.
     - `STRIP_PLAYER_ADS` (false since v13, an experiment): stripping `adPlacements`/`playerAds`/`adSlots` from the player response made the player wait 3–16 s before requesting video. While it's false, the player's own data (objects with `playabilityStatus`/`streamingData`) is not pruned at all, since even removing `adSlotRenderer` items there triggers the stall. Video ads are left to layer 3.
-    - Layer 3 mutes and skips any ad that still plays (`.ad-showing`).
-    - Ad/tracking URLs (same patterns as ContentRules.json) requested via `fetch` get a fake 204 and `sendBeacon` returns true, so they never reach the network blocker (v15 experiment: blocked pings seemed to stall the player after an ad). XHR and `<img>` ones are only logged (`[adnet]`).
+    - Layer 3 mutes any ad that still plays (`.ad-showing`) and fast-forwards it at 16×, then restores rate and mute. Jumping straight to the ad's end left the real video stuck unstarted (state −1) after some ads, so seeking is only a fallback after 4 s.
+    - Ad/tracking URLs (same patterns as ContentRules.json) get a fake success so they never reach the network blocker: `fetch` gets a 204, `sendBeacon` returns true, XHR is pointed at an empty `data:` URL, and `<img>` src is swapped for a blank GIF. Each is logged as `[adnet]`. Most ad pings are `<img>`.
     - Watchdog: on `/watch`, if the main video has no data 6 s after `loadstart`, it calls `playVideo()`; at 12 s it calls `loadVideoById`.
     - Cosmetic CSS hides leftover ad containers.
   - `fullscreen.js`:
