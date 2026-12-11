@@ -15,9 +15,13 @@
   };
 
   // Keys whose value is ad data -> deleted wherever they appear.
-  const AD_KEYS = new Set([
+  // EXPERIMENT (v13): with these stripped, the player waits 3-16s before loading the video,
+  // apparently for ads that never come. Set to true to strip them again; while false,
+  // video ads are handled by layer 3 below (muted and skipped).
+  const STRIP_PLAYER_ADS = false;
+  const AD_KEYS = new Set(STRIP_PLAYER_ADS ? [
     'adPlacements', 'playerAds', 'adSlots', 'adBreakHeartbeatParams', 'adBreakParams',
-  ]);
+  ] : []);
   // Renderer types that are ads/promos -> removed from arrays / objects.
   const AD_RENDERERS = new Set([
     'adSlotRenderer', 'promotedSparklesWebRenderer', 'promotedSparklesTextSearchRenderer',
@@ -112,19 +116,28 @@
   trap('ytInitialPlayerResponse');
   trap('ytInitialData');
 
-  // --- Layer 3: fallback skipper
+  // --- Layer 3: if an ad plays anyway, mute it, jump to its end and press Skip.
   const SKIP_BUTTONS = '.ytp-ad-skip-button, .ytp-ad-skip-button-modern, .ytp-skip-ad-button, .ytp-ad-skip-button-container button';
-  let lastSkipLog = 0;
+  let adStart = 0, mutedByUs = null;
   setInterval(function () {
     const player = document.querySelector('#movie_player.ad-showing, .html5-video-player.ad-showing');
-    if (!player) return;
+    if (!player) {
+      if (adStart) {
+        log('ad gone after', Math.round(performance.now() - adStart) + 'ms');
+        adStart = 0;
+        if (mutedByUs) { mutedByUs.muted = false; }
+        mutedByUs = null;
+      }
+      return;
+    }
     const video = player.querySelector('video');
+    if (!adStart) { adStart = performance.now(); log('ad showing -> skipping (layer 3)'); }
+    if (video && !video.muted) { video.muted = true; mutedByUs = video; }
     if (video && isFinite(video.duration) && video.duration > 0 && video.currentTime < video.duration - 0.2) {
       video.currentTime = video.duration - 0.1;
     }
     document.querySelectorAll(SKIP_BUTTONS).forEach(function (b) { b.click(); });
-    if (Date.now() - lastSkipLog > 3000) { lastSkipLog = Date.now(); log('ad was playing -> skipped (layer 3)'); }
-  }, 300);
+  }, 250);
 
   // --- Cosmetic: hide leftover ad containers
   const css = [

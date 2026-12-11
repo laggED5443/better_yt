@@ -436,3 +436,148 @@
 
   log('loaded');
 })();
+
+// ---- Home feed: going back to Home shows the same feed, scrolled to where you were.
+// m.youtube often fetches a brand-new feed when you go back, and always starts at the top.
+// We keep copies of the Home feed responses (first page + each "load more" page, keyed by
+// its continuation token) and, right after a back navigation to Home, answer YouTube's
+// feed requests from those copies. Then we scroll back to where you tapped. Opening Home
+// any other way (Home tab, logo, pull-to-refresh) still loads a fresh feed.
+(function () {
+  'use strict';
+  if (window.__bytFeed) return;
+  window.__bytFeed = true;
+  const log = function () {
+    const args = ['[feed]'].concat(Array.prototype.slice.call(arguments));
+    (window.__bytLog || console.log).apply(null, args);
+  };
+  const isHome = function () { return location.pathname === '/'; };
+
+  let home = null;          // response text of the first Home feed page
+  let pages = {};           // continuation token -> response text
+  let pageCount = 0;
+  let backAt = 0;           // time of the last back navigation to Home
+  let savedY = 0;           // Home scroll position when you last touched it
+  let restoring = false;
+
+  // Seed from the feed embedded in the page on first load (no fetch happens then).
+  document.addEventListener('DOMContentLoaded', function () {
+    try {
+      if (isHome() && window.ytInitialData && !home) {
+        home = JSON.stringify(window.ytInitialData);
+        log('cached Home feed from page load (' + Math.round(home.length / 1024) + ' KB)');
+      }
+    } catch (e) { log('seed failed', e); }
+  });
+
+  function requestInfo(input, init) {
+    const url = typeof input === 'string' ? input : (input && input.url) || '';
+    if (url.indexOf('/youtubei/v1/browse') < 0) return Promise.resolve(null);
+    let bodyP;
+    if (init && typeof init.body === 'string') bodyP = Promise.resolve(init.body);
+    else if (input && typeof input !== 'string' && input.clone) bodyP = input.clone().text();
+    else return Promise.resolve(null);
+    return bodyP.then(function (text) {
+      const b = JSON.parse(text);
+      if (b.continuation) return { token: b.continuation };
+      if (b.browseId === 'FEwhat_to_watch') return { home: true };
+      return null;
+    }).catch(function () { return null; });
+  }
+
+  function replay(text) {
+    return new Response(text, { status: 200, headers: { 'Content-Type': 'application/json; charset=UTF-8' } });
+  }
+
+  const origFetch = window.fetch;
+  window.fetch = function (input, init) {
+    const args = arguments;
+    return requestInfo(input, init).then(function (info) {
+      if (info && info.home && home && performance.now() - backAt < 3000) {
+        log('back to Home: reusing the previous feed');
+        return replay(home);
+      }
+      if (info && info.token && pages[info.token] && (restoring || performance.now() - backAt < 15000)) {
+        log('reusing cached feed page');
+        return replay(pages[info.token]);
+      }
+      const p = origFetch.apply(window, args);
+      if (!info) return p;
+      return p.then(function (res) {
+        if (!res.ok) return res;
+        res.clone().text().then(function (text) {
+          if (info.home) {
+            home = text; pages = {}; pageCount = 0;
+            log('cached new Home feed');
+          } else if (isHome() && pageCount < 40) {
+            pages[info.token] = text; pageCount++;
+          }
+        }).catch(function () { /* ignore */ });
+        return res;
+      });
+    });
+  };
+
+  // Notice XHR feed requests too (we can only replay fetch ones; log so we know).
+  const origOpen = XMLHttpRequest.prototype.open;
+  XMLHttpRequest.prototype.open = function (method, url) {
+    try { if (String(url).indexOf('/youtubei/v1/browse') >= 0) log('note: browse request via XHR (not replayable)'); } catch (e) { /* ignore */ }
+    return origOpen.apply(this, arguments);
+  };
+
+  // Remember the scroll position when you touch Home (i.e. just before tapping a video).
+  document.addEventListener('touchstart', function () {
+    if (restoring) { restoring = false; log('scroll restore cancelled (you touched the screen)'); }
+    if (isHome()) savedY = window.scrollY;
+  }, { passive: true, capture: true });
+
+  function restoreScroll() {
+    const target = savedY;
+    if (target < 50) return;
+    restoring = true;
+    const t0 = performance.now();
+    let doneAt = 0;
+    (function step() {
+      if (!restoring || !isHome()) { restoring = false; return; }
+      const elapsed = performance.now() - t0;
+      const maxY = document.documentElement.scrollHeight - innerHeight;
+      if (maxY >= target) {
+        if (Math.abs(window.scrollY - target) > 5) window.scrollTo(0, target);
+        if (!doneAt) { doneAt = performance.now(); log('restored scroll to ' + Math.round(target) + ' in ' + Math.round(elapsed) + 'ms'); }
+        // YouTube sometimes jumps back to the top while it finishes rendering: hold briefly.
+        if (performance.now() - doneAt > 1200) { restoring = false; return; }
+      } else {
+        window.scrollTo(0, maxY); // reach the bottom so YouTube loads the next (cached) page
+      }
+      if (elapsed > 8000) { restoring = false; log('scroll restore gave up at ' + Math.round(window.scrollY) + '/' + Math.round(target)); return; }
+      setTimeout(step, 100);
+    })();
+  }
+
+  let wasHome = isHome();
+  window.addEventListener('popstate', function () {
+    const nowHome = isHome();
+    if (nowHome && !wasHome) {
+      backAt = performance.now();
+      setTimeout(restoreScroll, 300);
+      // If the reused feed somehow didn't render, fall back to a normal reload.
+      setTimeout(function () {
+        if (isHome() && !document.querySelector('a[href*="/watch?v="]')) {
+          log('Home is empty after going back, reloading');
+          location.reload();
+        }
+      }, 4000);
+    }
+    wasHome = nowHome;
+  });
+  ['pushState', 'replaceState'].forEach(function (name) {
+    const orig = history[name];
+    history[name] = function () {
+      const r = orig.apply(this, arguments);
+      try { wasHome = isHome(); } catch (e) { /* ignore */ }
+      return r;
+    };
+  });
+
+  log('loaded');
+})();
