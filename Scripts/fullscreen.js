@@ -27,6 +27,24 @@
   let fsPageKey = '';
   let relatedOpen = false; // user swiped up in fullscreen -> YouTube's "More videos" panel is open
 
+  // Hide YouTube's fullscreen like/dislike/share/save bar. It sits over the seek bar and the
+  // exit button and swallows their taps. Found via the like button and climbed up to the
+  // largest wrapper that doesn't also contain the time display, seek bar or other controls.
+  const KEEP = '.fullscreen-icon, .player-settings-icon, video, [role="slider"], [class*="progress-bar" i], ' +
+    '[class*="ProgressBar"], [class*="time-display" i], [class*="TimeDisplay"], [class*="timestamp" i]';
+  function hideActionBar() {
+    if (!fsEl) return;
+    const like = fsEl.querySelector('button[aria-label*="like" i], [class*="like-button" i], [class*="LikeButton"]');
+    if (!like || like.closest('.byt-hidden')) return;
+    let node = like;
+    while (node.parentElement && node.parentElement !== fsEl && !node.parentElement.querySelector(KEEP)) {
+      node = node.parentElement;
+    }
+    node.classList.add('byt-hidden');
+    log('hid action bar: ' + describe(node));
+  }
+  setInterval(hideActionBar, 500);
+
   function pageKey() {
     return location.pathname + '|' + (new URLSearchParams(location.search).get('v') || '');
   }
@@ -70,6 +88,7 @@
     /* "More videos" entry point sits on top of the exit-fullscreen button; slide it left of it */
     .byt-fs .fullscreen-watch-next-entrypoint-wrapper,
     .byt-fs ytm-fullscreen-related-videos-entry-point-view-model { transform: translateX(-64px) !important; }
+    .byt-fs .byt-hidden { display: none !important; }
     .byt-fs video { width: 100% !important; height: 100% !important; left: 0 !important; top: 0 !important;
       object-fit: contain !important; }
   `;
@@ -151,7 +170,8 @@
   }
 
   const BUTTONS = '.fullscreen-icon, button.ytp-fullscreen-button, button[aria-label*="ull screen"], ' +
-    'button[aria-label*="ettings"], .player-settings-icon, [aria-label*="ore videos"]';
+    'button[aria-label*="ettings"], .player-settings-icon, [aria-label*="ore videos"], ' +
+    '[role="slider"], ytm-progress-bar, [class*="progress-bar" i], [class*="ProgressBar"]';
 
   function callerStack() {
     return (new Error().stack || '').split('\n').slice(2, 6).map(function (s) { return s.trim().slice(0, 120); }).join(' | ');
@@ -292,11 +312,16 @@
   window.addEventListener('hashchange', function () { if (fsEl) log('hashchange while fullscreen: ' + location.hash); });
 
   // ---- swipe gestures on the player: up = enter fullscreen, down = exit
-  let sx = 0, sy = 0, st = 0, startPlayer = null;
+  // Swipes that start on a sheet/menu/dialog (Playback Settings, quality list...) belong to it.
+  const SHEETS = '.byt-fs-popup, [role="dialog"], [role="menu"], [role="listbox"], ' +
+    '[class*="sheet" i], [class*="popup" i], [class*="menu" i], [class*="dialog" i], [class*="overlay-panel" i]';
+  let sx = 0, sy = 0, st = 0, startPlayer = null, startTarget = null;
   document.addEventListener('touchstart', function (e) {
     startPlayer = null;
+    startTarget = null;
     if (e.touches.length !== 1) return;
     const target = e.target;
+    startTarget = target;
     startPlayer = target && target.closest ? (target.closest(CONTAINERS) || target.closest(PLAYER)) : null;
     sx = e.touches[0].clientX; sy = e.touches[0].clientY; st = Date.now();
   }, { passive: true, capture: true });
@@ -316,6 +341,11 @@
     } else if (dy < 0 && fsEl) {
       relatedOpen = true; // YouTube opens its "More videos" panel on swipe up
     } else if (dy > 0 && fsEl) {
+      const sheet = startTarget && startTarget.closest ? startTarget.closest(SHEETS) : null;
+      if (sheet) {
+        log('swipe down on ' + describe(sheet) + ', staying fullscreen');
+        return;
+      }
       // A swipe down that closes the "More videos" panel must not also exit fullscreen.
       const panel = relatedPanelVisible();
       if (relatedOpen || panel) {
@@ -323,7 +353,7 @@
         relatedOpen = false;
         return;
       }
-      exit('swipe down');
+      exit('swipe down (started on ' + describe(startTarget) + ')');
     }
   }, { passive: true, capture: true });
 
