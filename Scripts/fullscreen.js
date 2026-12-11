@@ -1,9 +1,9 @@
 // fullscreen.js: keeps YouTube's own player (captions, quality, speed menus) in fullscreen.
 //
 // On iPhone, real fullscreen hands the <video> to Apple's player and YouTube's controls
-// disappear. Here the Fullscreen API is replaced with a fake one: the player element is
-// stretched over the whole screen with CSS, and the app is told to hide the status bar
-// and rotate to landscape (which works even with rotation lock on).
+// disappear. Here the Fullscreen API is replaced with a fake one: the player *container*
+// (video + YouTube's control overlay) is stretched over the whole screen with CSS, and the
+// app is told to hide the status bar and rotate to landscape (works even with rotation lock on).
 (function () {
   'use strict';
   if (window.__bytFullscreen) return;
@@ -15,30 +15,105 @@
   const send = function (obj) { if (window.__bytSend) window.__bytSend(obj); };
 
   const PLAYER = '#movie_player, .html5-video-player';
-  let fsEl = null;
+  // On m.youtube the controls overlay is a *sibling* of #movie_player, so we fullscreen
+  // the nearest container that holds both.
+  const CONTAINERS = '#player-container-id, ytm-player, .player-container';
+  const CONTROLS = '#player-control-container, ytm-custom-control, #player-control-overlay, .player-controls-content';
+
+  let fsEl = null;   // element we stretch (container)
+  let reqEl = null;  // element YouTube asked to fullscreen (what fullscreenElement reports)
   let savedScroll = 0;
+  let savedViewport = null;
 
   // ---- CSS for the fake fullscreen
   const style = document.createElement('style');
   style.textContent = `
     html.byt-fs-active, html.byt-fs-active body { overflow: hidden !important; }
-    .byt-fs-ancestor { transform: none !important; filter: none !important; contain: none !important;
-      will-change: auto !important; z-index: 2147483646 !important; }
+    .byt-fs-ancestor { transform: none !important; filter: none !important; backdrop-filter: none !important;
+      perspective: none !important; contain: none !important; will-change: auto !important;
+      z-index: 2147483646 !important; }
     .byt-fs { position: fixed !important; top: 0 !important; left: 0 !important; right: 0 !important; bottom: 0 !important;
       width: 100vw !important; height: 100vh !important; height: 100dvh !important;
-      max-width: none !important; max-height: none !important; margin: 0 !important; padding: 0 !important;
+      max-width: none !important; max-height: none !important; min-height: 0 !important;
+      margin: 0 !important; padding: 0 !important;
       z-index: 2147483647 !important; background: #000 !important; transform: none !important; }
-    .byt-fs .html5-video-player, .byt-fs.html5-video-player,
-    .byt-fs .html5-video-container { width: 100% !important; height: 100% !important; }
+    .byt-fs #player, .byt-fs .player-size, .byt-fs #movie_player, .byt-fs .html5-video-player,
+    .byt-fs .html5-video-container, .byt-fs #player-control-container, .byt-fs ytm-custom-control,
+    .byt-fs #player-control-overlay {
+      width: 100% !important; height: 100% !important; max-width: none !important; max-height: none !important;
+      min-height: 0 !important; padding: 0 !important; margin: 0 !important; top: 0 !important; left: 0 !important; }
+    .byt-fs #player-control-container, .byt-fs ytm-custom-control, .byt-fs #player-control-overlay {
+      position: absolute !important; z-index: 10 !important; }
     .byt-fs video { width: 100% !important; height: 100% !important; left: 0 !important; top: 0 !important;
       object-fit: contain !important; }
   `;
   (document.head || document.documentElement).appendChild(style);
 
   // ---- helpers
+  function describe(el) {
+    if (!el) return 'null';
+    if (el === document) return 'document';
+    const cls = (typeof el.className === 'string' && el.className) ? '.' + el.className.trim().split(/\s+/).slice(0, 3).join('.') : '';
+    return el.tagName.toLowerCase() + (el.id ? '#' + el.id : '') + cls;
+  }
+  function rect(el) {
+    if (!el || !el.getBoundingClientRect) return '-';
+    const r = el.getBoundingClientRect();
+    return Math.round(r.left) + ',' + Math.round(r.top) + ' ' + Math.round(r.width) + 'x' + Math.round(r.height);
+  }
+
   function videoAspect(root) {
     const v = (root || document).querySelector('video') || document.querySelector('video');
     return (v && v.videoWidth && v.videoHeight) ? v.videoWidth / v.videoHeight : 16 / 9;
+  }
+
+  function pickTarget(el) {
+    if (!el || el === document.documentElement || el === document.body) el = document.querySelector(PLAYER);
+    if (!el) return null;
+    const container = el.closest(CONTAINERS);
+    if (container) return container;
+    // Fallback: climb until we find an ancestor that also holds the controls.
+    for (let cur = el; cur && cur !== document.body; cur = cur.parentElement) {
+      if (cur.matches(CONTROLS) || cur.querySelector(CONTROLS)) return cur;
+    }
+    return el;
+  }
+
+  // Pin page zoom at 1 while fullscreen; a zoomed page after rotation pushes controls off-screen.
+  function lockViewport(on) {
+    let meta = document.querySelector('meta[name="viewport"]');
+    if (on) {
+      if (!meta) { meta = document.createElement('meta'); meta.name = 'viewport'; (document.head || document.documentElement).appendChild(meta); }
+      if (savedViewport === null) savedViewport = meta.getAttribute('content') || '';
+      meta.setAttribute('content', 'width=device-width, initial-scale=1, minimum-scale=1, maximum-scale=1, user-scalable=no');
+    } else if (meta && savedViewport !== null) {
+      meta.setAttribute('content', savedViewport);
+      savedViewport = null;
+    }
+  }
+
+  function diagnose(tag) {
+    try {
+      const vv = window.visualViewport;
+      const lines = [
+        tag,
+        'target=' + describe(fsEl) + ' rect=' + rect(fsEl) + ' requested=' + describe(reqEl),
+        'inner=' + innerWidth + 'x' + innerHeight + ' screen=' + screen.width + 'x' + screen.height +
+          ' vv=' + (vv ? Math.round(vv.width) + 'x' + Math.round(vv.height) + ' scale=' + vv.scale.toFixed(2) : '-') +
+          ' dpr=' + devicePixelRatio,
+      ];
+      const v = document.querySelector('video');
+      lines.push('video rect=' + rect(v) + ' inline="' + (v ? v.getAttribute('style') : '') + '"');
+      document.querySelectorAll(CONTROLS).forEach(function (c) {
+        lines.push('controls ' + describe(c) + ' rect=' + rect(c) + ' insideTarget=' + !!(fsEl && fsEl.contains(c)));
+      });
+      const top = document.elementFromPoint(innerWidth / 2, innerHeight / 2);
+      lines.push('center hit=' + describe(top) + ' insideTarget=' + !!(fsEl && top && fsEl.contains(top)));
+      const chain = [];
+      for (let a = fsEl && fsEl.parentElement; a && a !== document.documentElement && chain.length < 8; a = a.parentElement) chain.push(describe(a));
+      lines.push('ancestors=' + chain.join(' < '));
+      log(lines.join('\n  '));
+    } catch (e) { log('diagnose failed', e); }
   }
 
   function fire(target) {
@@ -52,46 +127,53 @@
     });
   }
 
-  function enter(el) {
-    el = el || document.querySelector(PLAYER);
-    if (!el) { log('enter: no player element'); return; }
-    if (fsEl === el) return;
+  function enter(requested) {
+    const target = pickTarget(requested);
+    if (!target) { log('enter: no player element'); return; }
+    if (fsEl === target) return;
     if (fsEl) exit();
     savedScroll = window.scrollY;
-    fsEl = el;
-    el.classList.add('byt-fs');
-    for (let a = el.parentElement; a && a !== document.documentElement; a = a.parentElement) {
+    window.scrollTo(0, 0);
+    reqEl = requested || target;
+    fsEl = target;
+    lockViewport(true);
+    target.classList.add('byt-fs');
+    for (let a = target.parentElement; a && a !== document.documentElement; a = a.parentElement) {
       a.classList.add('byt-fs-ancestor');
     }
     document.documentElement.classList.add('byt-fs-active');
-    const aspect = videoAspect(el);
+    const aspect = videoAspect(target);
     send({ type: 'fullscreen', fs: true, landscape: aspect > 1.05 });
-    log('enter', el.id || el.className, 'aspect', aspect.toFixed(2));
-    fire(el);
+    log('enter requested=' + describe(requested) + ' target=' + describe(target) + ' aspect=' + aspect.toFixed(2));
+    fire(reqEl);
+    setTimeout(function () { diagnose('after enter (1.5s)'); }, 1500);
   }
 
   function exit() {
     if (!fsEl) return;
-    const el = fsEl;
+    const el = reqEl || fsEl;
+    fsEl.classList.remove('byt-fs');
     fsEl = null;
-    el.classList.remove('byt-fs');
+    reqEl = null;
     document.querySelectorAll('.byt-fs-ancestor').forEach(function (a) { a.classList.remove('byt-fs-ancestor'); });
     document.documentElement.classList.remove('byt-fs-active');
+    lockViewport(false);
     send({ type: 'fullscreen', fs: false });
     log('exit');
     fire(el);
     setTimeout(function () { window.scrollTo(0, savedScroll); }, 400);
   }
   window.__bytExitFullscreen = exit; // called by the app (e.g. on navigation)
+  window.__bytDiagnose = function () { diagnose('manual'); };
 
   // ---- replace the Fullscreen API
   function getter(obj, prop, fn) {
     try { Object.defineProperty(obj, prop, { configurable: true, get: fn }); } catch (e) { /* ignore */ }
   }
   const D = Document.prototype;
-  getter(D, 'fullscreenElement', function () { return fsEl; });
-  getter(D, 'webkitFullscreenElement', function () { return fsEl; });
-  getter(D, 'webkitCurrentFullScreenElement', function () { return fsEl; });
+  getter(D, 'fullscreenElement', function () { return reqEl; });
+  getter(D, 'webkitFullscreenElement', function () { return reqEl; });
+  getter(D, 'webkitCurrentFullScreenElement', function () { return reqEl; });
   getter(D, 'fullscreenEnabled', function () { return true; });
   getter(D, 'webkitFullscreenEnabled', function () { return true; });
   getter(D, 'fullscreen', function () { return !!fsEl; });
@@ -113,6 +195,21 @@
   getter(V, 'webkitSupportsFullscreen', function () { return true; });
   getter(V, 'webkitDisplayingFullscreen', function () { return !!fsEl; });
 
+  // iOS keeps reporting the portrait screen size after rotating; report the real
+  // viewport while in fullscreen so YouTube sizes the player correctly.
+  try {
+    const S = Screen.prototype;
+    ['width', 'availWidth', 'height', 'availHeight'].forEach(function (prop) {
+      const orig = Object.getOwnPropertyDescriptor(S, prop);
+      if (!orig || !orig.get) return;
+      const wide = prop.toLowerCase().indexOf('width') >= 0;
+      getter(S, prop, function () {
+        if (fsEl) return wide ? window.innerWidth : window.innerHeight;
+        return orig.get.call(this);
+      });
+    });
+  } catch (e) { log('screen shim failed', e); }
+
   // YouTube may ask for an orientation lock itself; forward it to the app.
   try {
     if (window.screen && screen.orientation) {
@@ -131,7 +228,7 @@
     startPlayer = null;
     if (e.touches.length !== 1) return;
     const target = e.target;
-    startPlayer = target && target.closest ? target.closest(PLAYER) : null;
+    startPlayer = target && target.closest ? (target.closest(CONTAINERS) || target.closest(PLAYER)) : null;
     sx = e.touches[0].clientX; sy = e.touches[0].clientY; st = Date.now();
   }, { passive: true, capture: true });
 

@@ -1,0 +1,59 @@
+# CLAUDE.md
+
+BetterYT is a personal, sideloaded iOS app that wraps m.youtube.com in a WKWebView. It has three jobs:
+1. Block ads.
+2. Keep YouTube's own player and controls in fullscreen, instead of letting WKWebView hand the video to Apple's AVPlayerViewController.
+3. Force landscape in fullscreen even when the system rotation lock is on.
+
+It is not for the App Store. Don't add App Store compliance work.
+
+## Hard constraints
+- **There is no Mac.** The user is on Windows + WSL. Xcode, the simulator and Safari Web Inspector are all unavailable. Swift code is compiled **only by GitHub Actions** (`.github/workflows/build.yml`), so Swift changes can't be verified locally. Write Swift conservatively and say plainly that it hasn't been compiled. If a build fails, ask the user for the Actions log.
+- **Signing:** CI builds unsigned (`CODE_SIGNING_ALLOWED=NO`). The user signs and installs with Sideloadly using a **free Apple ID**, which means apps expire after 7 days, at most 3 sideloaded apps, and at most 10 app IDs per week. Avoid extra targets like share extensions or widgets, because each one costs an app ID.
+- **Target:** iPhone only, deployment target iOS 17. The user's phone runs iOS 27.
+- **Generated files:** `project.yml` is the XcodeGen spec, and the `.xcodeproj` is generated in CI and gitignored. Add new Swift files under `App/`; XcodeGen picks them up automatically. The app icon PNG is generated in CI by `tools/make_icon.py`.
+- **Privacy:** never write the user's email address into any file, commit, or command. A privacy hook blocks it. The user sets git `user.email` themselves.
+
+## Layout
+- `App/BrowserViewController.swift`: WKWebView host. Covers:
+  - Safari user agent, so Google sign-in works inside the web view
+  - persistent data store
+  - navigation policy (YouTube/Google hosts stay in the app, everything else goes to Safari, `youtube://` app links are blocked)
+  - fullscreen and orientation (`requestGeometryUpdate` + `supportedInterfaceOrientations`), status bar and home indicator hiding
+  - pull-to-refresh, three-finger tap for the debug overlay
+  - the `byt` script message handler
+- `App/ScriptLoader.swift`: loads the scripts from `raw.githubusercontent.com/laggED5443/better_yt/main/Scripts/`, falling back to the cached copy (Application Support), then the bundled copy. There is a "use bundled" toggle in UserDefaults.
+- `App/DebugOverlay.swift`: `DebugLog` (a 500-line ring buffer) plus the overlay UI.
+- `App/AppDelegate.swift`: app and scene delegates, plus `DeepLink` (turns `betteryt://` URLs into m.youtube.com URLs).
+- `App/ContentRules.json`: ad blocking layer 1, network blocking via WKContentRuleList.
+- `Scripts/` (injected at document start, main frame, `.page` content world, in this order):
+  - `bridge.js`: forwards console output and errors to native. Provides `window.__bytLog` and `window.__bytSend`.
+  - `adblock.js`:
+    - Layer 2 prunes ad keys and renderers from `JSON.parse`, `Response.json` and the `ytInitialPlayerResponse` / `ytInitialData` setters.
+    - Layer 3 skips any ad that still plays (`.ad-showing`).
+    - Cosmetic CSS hides leftover ad containers.
+  - `fullscreen.js`:
+    - Shims the Fullscreen API and `HTMLVideoElement.webkitEnterFullscreen` with a CSS fake fullscreen (`.byt-fs`).
+    - Posts `{type:'fullscreen', fs, landscape}` to native.
+    - Forwards `screen.orientation.lock`.
+    - Swipe up on the player enters fullscreen, swipe down exits.
+    - Exposes `window.__bytExitFullscreen`.
+  - `version.txt`: shown in the debug overlay.
+
+## Native ↔ JS messages
+Everything goes through the single handler `window.webkit.messageHandlers.byt.postMessage({type, ...})`. The types are:
+- `log` {level, msg}
+- `fullscreen` {fs: bool, landscape: bool}
+- `orientation` {lock: string}
+
+Native calls `window.__bytExitFullscreen()` when it needs to leave fullscreen.
+
+## Workflow rules
+- **Most fixes belong in `Scripts/`**, because YouTube changes ad delivery and player internals often. Script changes are hot-reloaded: no rebuild or reinstall. **Always bump `Scripts/version.txt` when changing any script.** The user pushes to `main`, waits about 5 minutes for the raw-file cache, and relaunches the app.
+- Changes under `Scripts/**` and `**.md` don't trigger a CI build (`paths-ignore`). Native changes do, and the user then has to reinstall with Sideloadly.
+- Keep the scripts plain ES2017-ish JavaScript with no build step. Each script starts with an idempotency guard (`window.__bytXxx`), wraps risky code in try/catch, and logs through `__bytLog` with a `[name]` prefix, so problems show up in the overlay.
+- Node isn't installed in WSL, so there's no local JS syntax check unless you install it.
+- Diagnosis happens on the phone: ask the user to open the debug overlay (three-finger tap) and copy the log.
+
+## Out of scope for v1 (possible later work)
+Background audio / PiP (first candidate), automatic default quality and captions, SponsorBlock, hiding Shorts, downloads, a share extension.
