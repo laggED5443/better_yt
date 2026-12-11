@@ -27,9 +27,9 @@ It is not for the App Store. Don't add App Store compliance work.
 - `App/AppDelegate.swift`: app and scene delegates, plus `DeepLink` (turns `betteryt://` URLs into m.youtube.com URLs).
 - `App/ContentRules.json`: ad blocking layer 1, network blocking via WKContentRuleList.
 - `Scripts/` (injected at document start, main frame, `.page` content world, in this order):
-  - `bridge.js`: forwards console output and errors to native. Provides `window.__bytLog` and `window.__bytSend`.
+  - `bridge.js`: forwards console output and errors to native (YouTube's console is capped at 20 messages/s, objects summarized shallowly). Provides `window.__bytLog` and `window.__bytSend`.
   - `adblock.js`:
-    - Layer 2 prunes ad keys and renderers from `JSON.parse`, `Response.json` and the `ytInitialPlayerResponse` / `ytInitialData` setters.
+    - Layer 2 prunes ad keys and renderers from `JSON.parse`, `Response.json` and the `ytInitialPlayerResponse` / `ytInitialData` setters. JSON text with none of the ad key names (`AD_TEXT` regex) skips the walk.
     - Layer 3 skips any ad that still plays (`.ad-showing`).
     - Cosmetic CSS hides leftover ad containers.
   - `fullscreen.js`:
@@ -41,7 +41,8 @@ It is not for the App Store. Don't add App Store compliance work.
     - Gestures:
       - Swipe up on the player enters fullscreen.
       - In fullscreen, swipe down exits, except when the swipe closes "More videos" or starts on a menu or sheet.
-      - On `/watch` in portrait, swipe down minimizes the player and goes back. Touchmove is blocked there so pull-to-refresh doesn't fire.
+      - On `/watch` in portrait, swipe down goes back (`history.back()`). m.youtube has no mini-player, so the video stops. CSS `touch-action: pan-x` on the player (class `html.byt-watch`) keeps the drag from triggering pull-to-refresh. Don't use a non-passive `touchmove` listener for this: it makes every scroll and Shorts swipe wait on the page's JS.
+      - On `/shorts` (class `html.byt-shorts`), `overscroll-behavior-y: none` stops a pull on the first short from triggering pull-to-refresh.
     - `popstate` exits fullscreen only if the video or path changed; YouTube's menus push history entries too.
     - Exposes `window.__bytExitFullscreen` and `window.__bytDiagnose`. The log records why each exit happened and what's on top of the key buttons.
   - `version.txt`: shown in the debug overlay.

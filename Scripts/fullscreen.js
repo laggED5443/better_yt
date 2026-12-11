@@ -366,31 +366,39 @@
     sx = e.touches[0].clientX; sy = e.touches[0].clientY; st = Date.now();
   }, { passive: true, capture: true });
 
-  // On the watch page, a downward drag on the player must not scroll the page
-  // (that triggers the app's pull-to-refresh and reloads the video).
-  document.addEventListener('touchmove', function (e) {
-    if (!startPlayer || fsEl || location.pathname !== '/watch' || e.touches.length !== 1) return;
-    const dx = e.touches[0].clientX - sx, dy = e.touches[0].clientY - sy;
-    if (dy > 0 && dy >= Math.abs(dx)) e.preventDefault();
-  }, { passive: false, capture: true });
+  // On the watch page, a vertical drag on the player must not scroll the page (that triggers
+  // the app's pull-to-refresh and reloads the video). Done with CSS touch-action instead of a
+  // non-passive touchmove listener: such a listener makes every scroll and Shorts swipe in the
+  // whole app wait for the page's JavaScript, which lags while YouTube loads a video.
+  style.textContent += `
+    html.byt-watch:not(.byt-fs-active) :is(#player-container-id, ytm-player, .player-container) {
+      touch-action: pan-x pinch-zoom !important; }
+    /* Shorts: pulling down on the first short must not bounce the page into pull-to-refresh.
+       overscroll-behavior stops the Shorts scroller handing the pull to the page, and on the
+       root it turns off the bounce the refresh control needs. */
+    html.byt-shorts, html.byt-shorts body, html.byt-shorts * { overscroll-behavior-y: none !important; }
+  `;
+  function updateWatchClass() {
+    const root = document.documentElement;
+    root.classList.toggle('byt-watch', location.pathname === '/watch');
+    root.classList.toggle('byt-shorts', location.pathname.indexOf('/shorts') === 0);
+  }
+  ['pushState', 'replaceState'].forEach(function (name) {
+    const orig = history[name];
+    history[name] = function () {
+      const r = orig.apply(this, arguments);
+      try { updateWatchClass(); } catch (e) { /* ignore */ }
+      return r;
+    };
+  });
+  window.addEventListener('popstate', updateWatchClass);
+  updateWatchClass();
 
-  // Portrait swipe down on the player: go back to the previous page and let the
-  // video continue in YouTube's mini-player (like the YouTube app).
-  function minimizePlayer() {
-    const btn = document.querySelector('button[aria-label*="inimize" i], .player-minimize-button, button[aria-label*="ollapse" i]');
-    if (btn && visible(btn)) {
-      log('minimize via button ' + describe(btn));
-      btn.click();
-    } else {
-      log('minimize via history.back()');
-      history.back();
-    }
-    setTimeout(function () {
-      const mini = document.querySelector('ytm-miniplayer, [class*="miniplayer" i], [class*="mini-player" i]');
-      const v = document.querySelector('video');
-      log('after minimize: path=' + location.pathname + ' miniplayer=' + describe(mini) +
-        ' video=' + (v ? (v.paused ? 'paused' : 'playing') + ' rect=' + rect(v) : 'none'));
-    }, 1500);
+  // Portrait swipe down on the player: go back to the previous page. (m.youtube.com has no
+  // mini-player, so the video stops, like closing it.)
+  function goBack() {
+    log('swipe down on watch page -> back');
+    history.back();
   }
 
   document.addEventListener('touchend', function (e) {
@@ -406,7 +414,7 @@
       if (btn) btn.click();
       if (!fsEl) enter(player);
     } else if (dy > 0 && !fsEl && location.pathname === '/watch') {
-      minimizePlayer();
+      goBack();
     } else if (dy < 0 && fsEl) {
       relatedOpen = true; // YouTube opens its "More videos" panel on swipe up
     } else if (dy > 0 && fsEl) {

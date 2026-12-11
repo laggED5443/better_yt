@@ -73,17 +73,26 @@
     return obj;
   }
 
+  // Quick text check: most responses contain no ad keys at all, so the (slow) walk over
+  // the whole parsed object can be skipped. Big watch/Shorts responses are parsed on
+  // every video switch, so this matters.
+  const AD_TEXT = new RegExp('"(?:' + Array.from(AD_KEYS).concat(Array.from(AD_RENDERERS)).join('|') + ')"');
+
   // --- Hook 1: JSON.parse (covers XHR responseText and most fetch().text() paths)
   const origParse = JSON.parse;
-  JSON.parse = function () {
+  JSON.parse = function (text) {
     const result = origParse.apply(this, arguments);
+    if (typeof text === 'string' && !AD_TEXT.test(text)) return result;
     return clean(result, 'JSON.parse');
   };
 
-  // --- Hook 2: fetch Response.json()
-  const origJson = Response.prototype.json;
+  // --- Hook 2: fetch Response.json(), routed through the text check above
+  const origText = Response.prototype.text;
   Response.prototype.json = function () {
-    return origJson.apply(this, arguments).then(function (r) { return clean(r, 'fetch'); });
+    return origText.call(this).then(function (t) {
+      const r = origParse(t);
+      return AD_TEXT.test(t) ? clean(r, 'fetch') : r;
+    });
   };
 
   // --- Hook 3: initial data embedded in the page (var ytInitialPlayerResponse = {...})
