@@ -36,8 +36,14 @@ It is not for the App Store. Don't add App Store compliance work.
     - Shims the Fullscreen API and `HTMLVideoElement.webkitEnterFullscreen` with a CSS fake fullscreen (`.byt-fs`).
     - Posts `{type:'fullscreen', fs, landscape}` to native.
     - Forwards `screen.orientation.lock`.
-    - Swipe up on the player enters fullscreen, swipe down exits.
-    - Exposes `window.__bytExitFullscreen`.
+    - Stretches the player *container* (`#player-container-id`), because m.youtube's controls are a sibling of `#movie_player`.
+    - In fullscreen: hides the like/dislike/share/save bar and the "More videos" button (they blocked the seek bar and the exit button), lifts the controls 30px above the home-bar gesture zone, and handles exit-button taps itself (by position).
+    - Gestures:
+      - Swipe up on the player enters fullscreen.
+      - In fullscreen, swipe down exits, except when the swipe closes "More videos" or starts on a menu or sheet.
+      - On `/watch` in portrait, swipe down minimizes the player and goes back. Touchmove is blocked there so pull-to-refresh doesn't fire.
+    - `popstate` exits fullscreen only if the video or path changed; YouTube's menus push history entries too.
+    - Exposes `window.__bytExitFullscreen` and `window.__bytDiagnose`. The log records why each exit happened and what's on top of the key buttons.
   - `version.txt`: shown in the debug overlay.
 
 ## Native ↔ JS messages
