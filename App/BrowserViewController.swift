@@ -1,0 +1,311 @@
+import UIKit
+import WebKit
+
+/// Hosts m.youtube.com in a WKWebView, injects the scripts from Scripts/, and
+/// owns everything native: orientation, status bar, gestures, navigation policy.
+final class BrowserViewController: UIViewController {
+    static let home = URL(string: "https://m.youtube.com/")!
+
+    // Real iPhone Safari user agent. Safari on iOS 26+ freezes the OS token at 18_6.
+    // Looking like Safari keeps Google sign-in from rejecting the embedded web view.
+    static let userAgent = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_6 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Mobile/15E148 Safari/604.1"
+
+    private var webView: WKWebView!
+    private let loader = ScriptLoader()
+    private let refresh = UIRefreshControl()
+    private var pendingURL: URL?
+    private var ready = false
+
+    private var isFullscreen = false
+    private var landscapeFullscreen = false
+    private var normalConstraints: [NSLayoutConstraint] = []
+    private var fullscreenConstraints: [NSLayoutConstraint] = []
+
+    init(initialURL: URL?) {
+        pendingURL = initialURL
+        super.init(nibName: nil, bundle: nil)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+
+    // MARK: - Setup
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = .black
+
+        let config = WKWebViewConfiguration()
+        config.allowsInlineMediaPlayback = true
+        config.mediaTypesRequiringUserActionForPlayback = []
+        config.websiteDataStore = .default() // persistent cookies -> stay signed in
+        config.userContentController.add(WeakScriptHandler(self), contentWorld: .page, name: "byt")
+
+        webView = WKWebView(frame: .zero, configuration: config)
+        webView.customUserAgent = Self.userAgent
+        webView.navigationDelegate = self
+        webView.uiDelegate = self
+        webView.allowsBackForwardNavigationGestures = true
+        webView.isOpaque = false
+        webView.backgroundColor = .black
+        webView.scrollView.backgroundColor = .black
+        webView.scrollView.contentInsetAdjustmentBehavior = .never
+        webView.isInspectable = true
+        webView.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(webView)
+
+        let safe = view.safeAreaLayoutGuide
+        normalConstraints = [
+            webView.topAnchor.constraint(equalTo: safe.topAnchor),
+            webView.bottomAnchor.constraint(equalTo: safe.bottomAnchor),
+            webView.leadingAnchor.constraint(equalTo: safe.leadingAnchor),
+            webView.trailingAnchor.constraint(equalTo: safe.trailingAnchor),
+        ]
+        fullscreenConstraints = [
+            webView.topAnchor.constraint(equalTo: view.topAnchor),
+            webView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            webView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            webView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+        ]
+        NSLayoutConstraint.activate(normalConstraints)
+
+        refresh.tintColor = .white
+        refresh.addTarget(self, action: #selector(pullToRefresh), for: .valueChanged)
+        webView.scrollView.refreshControl = refresh
+
+        let debugTap = UITapGestureRecognizer(target: self, action: #selector(showDebug))
+        debugTap.numberOfTouchesRequired = 3
+        debugTap.cancelsTouchesInView = false
+        debugTap.delegate = self
+        webView.addGestureRecognizer(debugTap)
+
+        Task { await start() }
+    }
+
+    private func start() async {
+        await installContentRules()
+        install(await loader.load())
+        ready = true
+        webView.load(URLRequest(url: pendingURL ?? Self.home))
+        pendingURL = nil
+    }
+
+    func open(_ url: URL) {
+        guard ready else { pendingURL = url; return }
+        exitFullscreenFromNative()
+        webView.load(URLRequest(url: url))
+    }
+
+    /// Layer 1 of ad blocking: network requests to ad endpoints are refused.
+    private func installContentRules() async {
+        guard let url = Bundle.main.url(forResource: "ContentRules", withExtension: "json"),
+              let json = try? String(contentsOf: url, encoding: .utf8) else {
+            DebugLog.shared.add("ContentRules.json missing from bundle")
+            return
+        }
+        let list: WKContentRuleList? = await withCheckedContinuation { cont in
+            WKContentRuleListStore.default().compileContentRuleList(
+                forIdentifier: "byt-rules", encodedContentRuleList: json
+            ) { list, error in
+                if let error { DebugLog.shared.add("content rules failed: \(error.localizedDescription)") }
+                cont.resume(returning: list)
+            }
+        }
+        if let list {
+            webView.configuration.userContentController.add(list)
+            DebugLog.shared.add("content rules installed")
+        }
+    }
+
+    private func install(_ scripts: LoadedScripts) {
+        let ucc = webView.configuration.userContentController
+        ucc.removeAllUserScripts()
+        let label = "\(scripts.version) (\(scripts.source))"
+        let header = "window.__BYT_VERSION = \(jsLiteral(label));\n"
+        for source in [header + scripts.bridge, scripts.adblock, scripts.fullscreen] {
+            ucc.addUserScript(WKUserScript(source: source, injectionTime: .atDocumentStart,
+                                           forMainFrameOnly: true, in: .page))
+        }
+        DebugLog.shared.add("scripts installed: version \(label)")
+    }
+
+    private func reloadScripts() {
+        Task {
+            install(await loader.load())
+            webView.reload()
+        }
+    }
+
+    private func jsLiteral(_ s: String) -> String {
+        guard let data = try? JSONEncoder().encode(s), let str = String(data: data, encoding: .utf8) else { return "\"\"" }
+        return str
+    }
+
+    // MARK: - Fullscreen & orientation
+
+    private func setFullscreen(_ on: Bool, landscape: Bool) {
+        let wantLandscape = on && landscape
+        guard on != isFullscreen || wantLandscape != landscapeFullscreen else { return }
+        isFullscreen = on
+        landscapeFullscreen = wantLandscape
+
+        NSLayoutConstraint.deactivate(on ? normalConstraints : fullscreenConstraints)
+        NSLayoutConstraint.activate(on ? fullscreenConstraints : normalConstraints)
+        webView.scrollView.refreshControl = on ? nil : refresh
+        webView.allowsBackForwardNavigationGestures = !on
+
+        setNeedsStatusBarAppearanceUpdate()
+        setNeedsUpdateOfHomeIndicatorAutoHidden()
+        setNeedsUpdateOfScreenEdgesDeferringSystemGestures()
+        applyOrientation()
+        DebugLog.shared.add("fullscreen=\(on) landscape=\(wantLandscape)")
+    }
+
+    /// Programmatic rotation works even with the system rotation lock on.
+    private func applyOrientation() {
+        setNeedsUpdateOfSupportedInterfaceOrientations()
+        guard let scene = view.window?.windowScene else { return }
+        let mask: UIInterfaceOrientationMask = landscapeFullscreen ? .landscapeRight : .portrait
+        scene.requestGeometryUpdate(.iOS(interfaceOrientations: mask)) { error in
+            DebugLog.shared.add("rotation request failed: \(error.localizedDescription)")
+        }
+    }
+
+    private func exitFullscreenFromNative() {
+        guard isFullscreen else { return }
+        webView.evaluateJavaScript("window.__bytExitFullscreen && window.__bytExitFullscreen()",
+                                   in: nil, in: .page, completionHandler: nil)
+        setFullscreen(false, landscape: false)
+    }
+
+    override var supportedInterfaceOrientations: UIInterfaceOrientationMask {
+        landscapeFullscreen ? .landscape : .portrait
+    }
+    override var prefersStatusBarHidden: Bool { isFullscreen }
+    override var prefersHomeIndicatorAutoHidden: Bool { isFullscreen }
+    override var preferredScreenEdgesDeferringSystemGestures: UIRectEdge { isFullscreen ? .all : [] }
+    override var preferredStatusBarStyle: UIStatusBarStyle { .lightContent }
+
+    // MARK: - Actions
+
+    @objc private func pullToRefresh() {
+        webView.reload()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
+            self?.refresh.endRefreshing()
+        }
+    }
+
+    @objc private func showDebug() {
+        guard presentedViewController == nil else { return }
+        let overlay = DebugOverlayViewController()
+        overlay.onReload = { [weak self] in self?.reloadScripts() }
+        present(UINavigationController(rootViewController: overlay), animated: true)
+    }
+}
+
+// MARK: - Messages from the injected scripts
+
+extension BrowserViewController: WKScriptMessageHandler {
+    func userContentController(_ userContentController: WKUserContentController,
+                               didReceive message: WKScriptMessage) {
+        guard let body = message.body as? [String: Any], let type = body["type"] as? String else { return }
+        switch type {
+        case "log":
+            let level = body["level"] as? String ?? "log"
+            DebugLog.shared.add("[\(level)] \(body["msg"] as? String ?? "")")
+        case "fullscreen":
+            setFullscreen(body["fs"] as? Bool ?? false, landscape: body["landscape"] as? Bool ?? true)
+        case "orientation":
+            let lock = (body["lock"] as? String ?? "").lowercased()
+            DebugLog.shared.add("page requested orientation: \(lock)")
+            if isFullscreen, lock.contains("landscape") || lock.contains("portrait") {
+                setFullscreen(true, landscape: lock.contains("landscape"))
+            }
+        default:
+            break
+        }
+    }
+}
+
+// MARK: - Navigation
+
+extension BrowserViewController: WKNavigationDelegate, WKUIDelegate {
+    private static let allowedHostSuffixes = [
+        "youtube.com", "youtu.be", "youtube-nocookie.com", "ytimg.com", "googlevideo.com", "ggpht.com",
+        "google.com", "gstatic.com", "googleusercontent.com", "googleapis.com",
+    ]
+
+    private static func isAllowed(_ host: String) -> Bool {
+        let h = host.lowercased()
+        if h.hasPrefix("accounts.google.") { return true }
+        return allowedHostSuffixes.contains { h == $0 || h.hasSuffix("." + $0) }
+    }
+
+    func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction,
+                 decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+        guard let url = navigationAction.request.url, let scheme = url.scheme?.lowercased() else {
+            decisionHandler(.allow); return
+        }
+        if ["about", "blob", "data", "javascript"].contains(scheme) {
+            decisionHandler(.allow); return
+        }
+        // "Open in the YouTube app" links: never leave BetterYT.
+        if scheme.hasPrefix("youtube") || scheme.hasPrefix("vnd.youtube") || scheme == "intent" {
+            decisionHandler(.cancel); return
+        }
+        if scheme == "http" || scheme == "https" {
+            let topLevel = navigationAction.targetFrame?.isMainFrame ?? true
+            if !topLevel || Self.isAllowed(url.host ?? "") {
+                decisionHandler(.allow); return
+            }
+        }
+        // External sites, mailto:, other apps -> hand to iOS (Safari etc.).
+        UIApplication.shared.open(url)
+        decisionHandler(.cancel)
+    }
+
+    func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        if isFullscreen { setFullscreen(false, landscape: false) }
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        refresh.endRefreshing()
+    }
+
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        refresh.endRefreshing()
+        DebugLog.shared.add("navigation failed: \(error.localizedDescription)")
+    }
+
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        refresh.endRefreshing()
+        DebugLog.shared.add("load failed: \(error.localizedDescription)")
+    }
+
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        DebugLog.shared.add("web content process terminated, reloading")
+        setFullscreen(false, landscape: false)
+        webView.reload()
+    }
+
+    // target=_blank / window.open -> load in the same view.
+    func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
+                 for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
+        if navigationAction.targetFrame == nil { webView.load(navigationAction.request) }
+        return nil
+    }
+}
+
+extension BrowserViewController: UIGestureRecognizerDelegate {
+    func gestureRecognizer(_ g: UIGestureRecognizer,
+                           shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool { true }
+}
+
+/// Avoids the retain cycle WKUserContentController creates with its handlers.
+final class WeakScriptHandler: NSObject, WKScriptMessageHandler {
+    weak var target: WKScriptMessageHandler?
+    init(_ target: WKScriptMessageHandler) { self.target = target }
+    func userContentController(_ userContentController: WKUserContentController,
+                               didReceive message: WKScriptMessage) {
+        target?.userContentController(userContentController, didReceive: message)
+    }
+}

@@ -1,0 +1,50 @@
+name: Build IPA
+
+on:
+  push:
+    branches: [main]
+    # Script-only changes reach the phone via hot reload; no rebuild needed.
+    paths-ignore:
+      - 'Scripts/**'
+      - '**.md'
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate app icon
+        run: python3 tools/make_icon.py App/Assets.xcassets/AppIcon.appiconset/icon.png
+
+      - name: Generate Xcode project
+        run: xcodegen generate
+
+      - name: Build (unsigned; Sideloadly signs it)
+        run: |
+          set -o pipefail
+          xcodebuild \
+            -project BetterYT.xcodeproj \
+            -scheme BetterYT \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            build
+
+      - name: Package IPA
+        run: |
+          mkdir -p Payload
+          cp -R build/Build/Products/Release-iphoneos/BetterYT.app Payload/
+          zip -qry BetterYT.ipa Payload
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: BetterYT-ipa
+          path: BetterYT.ipa
+          retention-days: 30

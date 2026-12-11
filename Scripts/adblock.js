@@ -1,0 +1,130 @@
+// adblock.js: layers 2 and 3 of ad blocking. Layer 1 (network blocking) is
+// App/ContentRules.json.
+//
+// Layer 2: strip ad data out of YouTube's own JSON before the player or feed reads it.
+// Layer 3: if an ad still starts playing, jump to its end and press "Skip".
+//
+// When YouTube changes things, this is the file to edit. See README "Fixing the ad blocker".
+(function () {
+  'use strict';
+  if (window.__bytAdblock) return;
+  window.__bytAdblock = true;
+  const log = function () {
+    const args = ['[adblock]'].concat(Array.prototype.slice.call(arguments));
+    (window.__bytLog || console.log).apply(null, args);
+  };
+
+  // Keys whose value is ad data -> deleted wherever they appear.
+  const AD_KEYS = new Set([
+    'adPlacements', 'playerAds', 'adSlots', 'adBreakHeartbeatParams', 'adBreakParams',
+  ]);
+  // Renderer types that are ads/promos -> removed from arrays / objects.
+  const AD_RENDERERS = new Set([
+    'adSlotRenderer', 'promotedSparklesWebRenderer', 'promotedSparklesTextSearchRenderer',
+    'compactPromotedVideoRenderer', 'promotedVideoRenderer', 'displayAdRenderer',
+    'searchPyvRenderer', 'bannerPromoRenderer', 'statementBannerRenderer',
+    'brandVideoShelfRenderer', 'brandVideoSingletonRenderer', 'inFeedAdLayoutRenderer',
+    'adActionInterstitialRenderer', 'companionAdRenderer', 'actionCompanionAdRenderer',
+    'merchandiseShelfRenderer', 'mealbarPromoRenderer',
+  ]);
+
+  let removed = 0;
+
+  function isAdItem(item) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) return false;
+    for (const k in item) {
+      if (AD_RENDERERS.has(k)) return true;
+    }
+    // Home feed wraps ads as richItemRenderer -> content -> adSlotRenderer
+    const content = item.richItemRenderer && item.richItemRenderer.content;
+    if (content) {
+      for (const k in content) if (AD_RENDERERS.has(k)) return true;
+    }
+    return false;
+  }
+
+  function prune(node, depth) {
+    if (!node || typeof node !== 'object' || depth > 60) return;
+    if (Array.isArray(node)) {
+      for (let i = node.length - 1; i >= 0; i--) {
+        if (isAdItem(node[i])) { node.splice(i, 1); removed++; }
+        else prune(node[i], depth + 1);
+      }
+      return;
+    }
+    for (const k in node) {
+      if (!Object.prototype.hasOwnProperty.call(node, k)) continue;
+      if (AD_KEYS.has(k) || AD_RENDERERS.has(k)) { delete node[k]; removed++; continue; }
+      const v = node[k];
+      if (v && typeof v === 'object') prune(v, depth + 1);
+    }
+  }
+
+  function relevant(obj) {
+    return obj && typeof obj === 'object' &&
+      ('responseContext' in obj || 'playerResponse' in obj || 'adPlacements' in obj || 'playerAds' in obj);
+  }
+
+  function clean(obj, where) {
+    if (!relevant(obj)) return obj;
+    const before = removed;
+    try { prune(obj, 0); } catch (e) { log('prune error', e); }
+    if (removed > before) log('removed', removed - before, 'ad entries from', where);
+    return obj;
+  }
+
+  // --- Hook 1: JSON.parse (covers XHR responseText and most fetch().text() paths)
+  const origParse = JSON.parse;
+  JSON.parse = function () {
+    const result = origParse.apply(this, arguments);
+    return clean(result, 'JSON.parse');
+  };
+
+  // --- Hook 2: fetch Response.json()
+  const origJson = Response.prototype.json;
+  Response.prototype.json = function () {
+    return origJson.apply(this, arguments).then(function (r) { return clean(r, 'fetch'); });
+  };
+
+  // --- Hook 3: initial data embedded in the page (var ytInitialPlayerResponse = {...})
+  function trap(name) {
+    let value;
+    try {
+      Object.defineProperty(window, name, {
+        configurable: true,
+        get: function () { return value; },
+        set: function (v) { value = (v && typeof v === 'object') ? clean(v, name) : v; },
+      });
+    } catch (e) { log('trap failed', name, e); }
+  }
+  trap('ytInitialPlayerResponse');
+  trap('ytInitialData');
+
+  // --- Layer 3: fallback skipper
+  const SKIP_BUTTONS = '.ytp-ad-skip-button, .ytp-ad-skip-button-modern, .ytp-skip-ad-button, .ytp-ad-skip-button-container button';
+  let lastSkipLog = 0;
+  setInterval(function () {
+    const player = document.querySelector('#movie_player.ad-showing, .html5-video-player.ad-showing');
+    if (!player) return;
+    const video = player.querySelector('video');
+    if (video && isFinite(video.duration) && video.duration > 0 && video.currentTime < video.duration - 0.2) {
+      video.currentTime = video.duration - 0.1;
+    }
+    document.querySelectorAll(SKIP_BUTTONS).forEach(function (b) { b.click(); });
+    if (Date.now() - lastSkipLog > 3000) { lastSkipLog = Date.now(); log('ad was playing -> skipped (layer 3)'); }
+  }, 300);
+
+  // --- Cosmetic: hide leftover ad containers
+  const css = [
+    'ytm-promoted-sparkles-web-renderer', 'ytm-promoted-video-renderer', 'ytm-companion-ad-renderer',
+    'ytm-ad-slot-renderer', 'ad-slot-renderer', 'ytm-statement-banner-renderer',
+    'ytm-mealbar-promo-renderer', 'ytm-in-feed-ad-layout-renderer', 'ytm-display-ad-renderer',
+    'ytm-rich-item-renderer:has(ytm-ad-slot-renderer)', 'ytm-item-section-renderer:has(ytm-ad-slot-renderer)',
+    '.ytp-ad-overlay-container', '.ytp-ad-overlay-slot', '#player-ads',
+  ].join(',\n') + ' { display: none !important; }';
+  const style = document.createElement('style');
+  style.textContent = css;
+  (document.head || document.documentElement).appendChild(style);
+
+  log('loaded');
+})();

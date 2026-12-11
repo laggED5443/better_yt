@@ -1,0 +1,8 @@
+# generated
+*.xcodeproj/
+build/
+Payload/
+*.ipa
+App/Assets.xcassets/AppIcon.appiconset/icon.png
+
+.DS_Store
