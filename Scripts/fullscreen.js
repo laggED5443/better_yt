@@ -85,9 +85,9 @@
       min-height: 0 !important; padding: 0 !important; margin: 0 !important; top: 0 !important; left: 0 !important; }
     .byt-fs #player-control-container, .byt-fs ytm-custom-control, .byt-fs #player-control-overlay {
       position: absolute !important; z-index: 10 !important; }
-    /* "More videos" entry point sits on top of the exit-fullscreen button; slide it left of it */
+    /* Hide the "More videos" button (it covered the exit-fullscreen button). Swiping up still opens the panel. */
     .byt-fs .fullscreen-watch-next-entrypoint-wrapper,
-    .byt-fs ytm-fullscreen-related-videos-entry-point-view-model { transform: translateX(-64px) !important; }
+    .byt-fs ytm-fullscreen-related-videos-entry-point-view-model { display: none !important; }
     .byt-fs .byt-hidden { display: none !important; }
     .byt-fs video { width: 100% !important; height: 100% !important; left: 0 !important; top: 0 !important;
       object-fit: contain !important; }
