@@ -175,184 +175,105 @@
   } catch (e) { window.__bytLog('[perf] setup failed', e); }
 
   // Theme: m.youtube follows prefers-color-scheme when its Appearance setting is "Use device theme",
-  // but only at page load, and it renders from a remembered theme that it updates only after load.
-  // Its dark theme is the `darker-dark-theme` attribute on <html>, so keep that attribute in step
-  // with the system: on a theme switch (no reload needed) and whenever the page sets it itself
-  // (fixes a page that loads in the stale theme). If the page still doesn't match, fall back to a
-  // reload, waiting until no video is playing and we're not in fullscreen.
+  // but only at page load, and the server renders the theme stored in the PREF cookie (f6 flag
+  // 0x40000000 = dark), which the page updates only after it loads. So a plain reload after a
+  // dark -> light switch came back dark. On a switch: fix the cookie, then reload, waiting only
+  // while a watch page / Short is playing or we're in fullscreen. The colors can't be switched
+  // live (toggling the page's darker-dark-theme attribute doesn't restyle it).
   try {
     const mq = window.matchMedia('(prefers-color-scheme: dark)');
-    const ATTR = 'darker-dark-theme';
-    const attrs = function () {
-      const h = document.documentElement;
-      return h ? Array.prototype.map.call(h.attributes, function (a) { return a.name; }).join(' ') : '';
-    };
+    const DARK = 0x40000000;
     window.__bytLog('[theme] system prefers', mq.matches ? 'dark' : 'light');
 
-    // Diagnostics: toggling darker-dark-theme doesn't restyle the page, so find out what does.
-    // Logs element attributes, the theme-related cookie, and the CSS rules behind the colors.
-    const cut = function (x, n) { x = String(x); return x.length > n ? x.slice(0, n) + '…' : x; };
-    const elInfo = function (el) {
-      if (!el) return 'none';
-      return Array.prototype.map.call(el.attributes, function (a) {
-        return a.name + (a.value ? '=' + cut(a.value, 80) : '');
-      }).join(' ') + ' | bg ' + getComputedStyle(el).backgroundColor;
-    };
-    const themeDiag = function (why) {
-      try {
-        const log = function () {
-          const a = ['[theme-diag]'].concat(Array.prototype.slice.call(arguments));
-          window.__bytLog.apply(null, a);
-        };
-        log('---', why, '| system', mq.matches ? 'dark' : 'light');
-        log('html:', elInfo(document.documentElement));
-        log('body:', elInfo(document.body));
-        log('ytm-app:', elInfo(document.querySelector('ytm-app')));
-        const pref = document.cookie.split('; ').filter(function (c) { return /^PREF=/.test(c); });
-        log('PREF cookie:', pref.length ? pref[0] : 'none');
-        const meta = document.querySelector('meta[name="theme-color"]');
-        log('meta theme-color:', meta ? meta.getAttribute('content') : 'none');
-        const rootVars = getComputedStyle(document.documentElement);
-        log('--yt-spec-base-background:', rootVars.getPropertyValue('--yt-spec-base-background') || '(unset)',
-          '| --yt-spec-general-background-a:', rootVars.getPropertyValue('--yt-spec-general-background-a') || '(unset)');
-        // Walk the stylesheets for rules that mention dark or define the base background.
-        const darkSel = [];
-        const bgRules = [];
-        let blocked = 0;
-        let sheets = 0;
-        const walk = function (rules, media) {
-          for (let i = 0; i < rules.length; i++) {
-            const rule = rules[i];
-            if (rule.cssRules && !rule.selectorText) {
-              walk(rule.cssRules, rule.conditionText || rule.media && rule.media.mediaText || media);
-              continue;
-            }
-            const sel = rule.selectorText;
-            if (!sel || !rule.style) continue;
-            const where = media ? ' @' + cut(media, 60) : '';
-            if (/dark/i.test(sel) && darkSel.length < 15) darkSel.push(cut(sel, 120) + where);
-            const v = rule.style.getPropertyValue('--yt-spec-base-background');
-            if (v && bgRules.length < 8) bgRules.push(cut(sel, 120) + where + ' => ' + v.trim());
-          }
-        };
-        for (let i = 0; i < document.styleSheets.length; i++) {
-          const sh = document.styleSheets[i];
-          sheets++;
-          try { walk(sh.cssRules, ''); } catch (e) { blocked++; }
-        }
-        log('stylesheets:', sheets, '| unreadable:', blocked);
-        log('rules defining --yt-spec-base-background:', bgRules.length ? bgRules.join('  ||  ') : 'none found');
-        log('selectors mentioning dark:', darkSel.length ? darkSel.join('  ||  ') : 'none found');
-      } catch (e) { window.__bytLog('[theme-diag] failed', e); }
-    };
-    window.__bytThemeDiag = themeDiag;
-
-    let fixes = 0;
-    const apply = function (reason) {
-      const h = document.documentElement;
-      if (!h || h.hasAttribute(ATTR) === mq.matches) return;
-      if (++fixes > 20) {
-        if (fixes === 21) window.__bytLog('[theme] page keeps changing the theme back, giving up on the attribute');
-        return;
+    // Make the PREF cookie's dark flag match the system. Returns true if it changed.
+    const fixCookie = function () {
+      const m = /(?:^|; )PREF=([^;]*)/.exec(document.cookie);
+      if (!m) return false;
+      const parts = m[1].split('&');
+      let idx = -1;
+      for (let i = 0; i < parts.length; i++) if (parts[i].indexOf('f6=') === 0) idx = i;
+      let n = idx >= 0 ? parseInt(parts[idx].slice(3), 16) || 0 : 0;
+      const want = mq.matches;
+      if (((n & DARK) !== 0) === want) return false;
+      n = (want ? (n | DARK) : (n & ~DARK)) >>> 0;
+      if (idx >= 0) parts.splice(idx, 1);
+      if (n) {
+        if (idx >= 0) parts.splice(idx, 0, 'f6=' + n.toString(16)); else parts.push('f6=' + n.toString(16));
       }
-      if (mq.matches) h.setAttribute(ATTR, ''); else h.removeAttribute(ATTR);
-      window.__bytLog('[theme] set page to', mq.matches ? 'dark' : 'light', '(' + reason + ')');
-    };
-    const watch = function () {
-      const h = document.documentElement;
-      if (!h) return false;
-      apply('page load');
-      new MutationObserver(function () { apply('page set its own theme'); })
-        .observe(h, { attributes: true, attributeFilter: [ATTR] });
+      document.cookie = 'PREF=' + parts.join('&') + '; domain=.youtube.com; path=/; max-age=34560000; secure';
+      window.__bytLog('[theme] PREF cookie set to', want ? 'dark' : 'light');
       return true;
     };
-    if (!watch()) document.addEventListener('DOMContentLoaded', watch);
 
-    const busy = function () {
-      if (document.documentElement.classList.contains('byt-fs-active')) return true;
-      const v = document.querySelector('video');
-      return !!(v && !v.paused && !v.ended);
-    };
-    let timer = 0;
-    const reloadWhenIdle = function () {
-      const p = pageDark();
-      if (p && p.dark === mq.matches) { clearInterval(timer); timer = 0; return; }
-      if (document.hidden || busy()) {
-        if (!timer) {
-          window.__bytLog('[theme] reload waits until the video stops');
-          timer = setInterval(reloadWhenIdle, 1000);
-        }
-        return;
-      }
-      clearInterval(timer); timer = 0;
-      window.__bytLog('[theme] still', p ? (p.dark ? 'dark' : 'light') : 'unknown', 'after switching, reloading | html attrs:', attrs());
-      themeDiag('before reload after switch');
-      location.reload();
-    };
-    const switched = function (reason) {
-      fixes = 0;
-      apply(reason);
-      // give the restyle a moment, then make sure it took
-      setTimeout(function () {
-        try {
-          const p = pageDark();
-          if (p && p.dark === mq.matches) window.__bytLog('[theme] switched live to', p.dark ? 'dark' : 'light');
-          else reloadWhenIdle();
-        } catch (e) { window.__bytLog('[theme] switch check failed', e); }
-      }, 400);
-    };
-    mq.addEventListener('change', function (e) {
-      window.__bytLog('[theme] system switched to', e.matches ? 'dark' : 'light');
-      switched('system switched');
-    });
-    // Changing the theme from the Settings app backgrounds us; re-check on return.
-    document.addEventListener('visibilitychange', function () {
-      const h = document.documentElement;
-      if (!document.hidden && h && h.hasAttribute(ATTR) !== mq.matches) switched('back in foreground');
-    });
-
-    // Safety net: after each load, compare the page's actual background with the system theme and
-    // reload once on a mismatch (at most once per 20 s, so it can't loop).
     const parseDark = function (color) {
       const m = /rgba?\(([\d.]+)[,\s]+([\d.]+)[,\s]+([\d.]+)(?:[,\s/]+([\d.]+))?/.exec(color || '');
       if (!m || (m[4] !== undefined && parseFloat(m[4]) === 0)) return null; // transparent / unknown
       return (0.299 * m[1] + 0.587 * m[2] + 0.114 * m[3]) < 128;
     };
+    // The page's actual theme, from the <html> background (m.youtube paints it).
     const pageDark = function () {
-      const els = [document.body, document.documentElement, document.querySelector('ytm-app')];
+      const els = [document.documentElement, document.body];
       for (let i = 0; i < els.length; i++) {
         if (!els[i]) continue;
         const d = parseDark(getComputedStyle(els[i]).backgroundColor);
-        if (d !== null) return { dark: d, from: els[i].nodeName.toLowerCase() };
-      }
-      const meta = document.querySelector('meta[name="theme-color"]');
-      const c = meta && meta.getAttribute('content');
-      if (c && c.charAt(0) === '#' && c.length >= 7) {
-        const n = parseInt(c.slice(1, 7), 16);
-        return { dark: parseDark('rgb(' + (n >> 16) + ',' + ((n >> 8) & 255) + ',' + (n & 255) + ')'), from: 'meta' };
+        if (d !== null) return d;
       }
       return null;
     };
-    window.addEventListener('load', function () {
+    const mismatch = function () { const d = pageDark(); return d !== null && d !== mq.matches; };
+
+    // Only a real video (watch page, Shorts, fullscreen) is worth waiting for; Home's muted
+    // preview is not.
+    const busy = function () {
+      if (document.documentElement.classList.contains('byt-fs-active')) return true;
+      if (!/^\/(watch|shorts)/.test(location.pathname)) return false;
+      const v = document.querySelector('video');
+      return !!(v && !v.paused && !v.ended);
+    };
+    let timer = 0;
+    const reloadWhenIdle = function () {
+      if (!mismatch()) { clearInterval(timer); timer = 0; return; }
+      if (document.hidden || busy()) {
+        if (!timer) {
+          window.__bytLog('[theme] reload waits until the video stops');
+          timer = setInterval(reloadWhenIdle, 500);
+        }
+        return;
+      }
+      clearInterval(timer); timer = 0;
+      fixCookie();
+      window.__bytLog('[theme] reloading for', mq.matches ? 'dark' : 'light');
+      location.reload();
+    };
+    mq.addEventListener('change', function (e) {
+      window.__bytLog('[theme] system switched to', e.matches ? 'dark' : 'light');
+      fixCookie();
+      reloadWhenIdle();
+    });
+    // Changing the theme from the Settings app backgrounds us; re-check on return.
+    document.addEventListener('visibilitychange', function () {
+      if (!document.hidden && mismatch()) { fixCookie(); reloadWhenIdle(); }
+    });
+
+    // Opened after the theme changed while the app was closed: the page renders the stale
+    // cookie theme. Fix the cookie now, and reload once if the page came up wrong (at most once
+    // per 20 s, so it can't loop).
+    fixCookie();
+    document.addEventListener('DOMContentLoaded', function () {
       setTimeout(function () {
         try {
-          const p = pageDark();
-          const want = mq.matches;
-          if (!p) { window.__bytLog('[theme] page theme unknown | html attrs:', attrs()); return; }
-          if (p.dark === want) { themeDiag('page loaded in the right theme'); return; }
+          if (!mismatch()) return;
           const KEY = 'bytThemeFixAt';
           const last = parseInt(sessionStorage.getItem(KEY) || '0', 10);
-          if (Date.now() - last < 20000 || document.documentElement.classList.contains('byt-fs-active')) {
-            window.__bytLog('[theme] page is', p.dark ? 'dark' : 'light', 'but system is', want ? 'dark' : 'light', '- not reloading again');
+          if (Date.now() - last < 20000) {
+            window.__bytLog('[theme] page still in the wrong theme after a reload, leaving it');
             return;
           }
           sessionStorage.setItem(KEY, String(Date.now()));
-          window.__bytLog('[theme] page came up', p.dark ? 'dark' : 'light', '(' + p.from + '), system is',
-            want ? 'dark' : 'light', '- reloading once more | html attrs:', attrs());
-          themeDiag('page came up in the wrong theme');
-          location.reload();
+          window.__bytLog('[theme] page came up in the wrong theme');
+          reloadWhenIdle();
         } catch (e) { window.__bytLog('[theme] page check failed', e); }
-      }, 1500);
+      }, 300);
     });
   } catch (e) { window.__bytLog('[theme] check failed', e); }
 
