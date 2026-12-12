@@ -370,48 +370,36 @@
   // v39 showed the video's first frames weren't black.) Normal swipes take ~300ms anyway.
   const HOLD_MS = 300;
   const COVER_ATTR = 'data-byt-cover';
-  const covers = new Map();  // video -> { box, v, id, t0, img, played, others }
-  function coverOff(c, how) {
+  const covers = new Map();  // video -> { box, v, id, played, uncovering }
+  function coverOff(c) {
     if (covers.get(c.v) !== c) return;
     covers.delete(c.v);
     c.box.removeAttribute(COVER_ATTR);
     c.box.style.removeProperty('--byt-cover');
-    // Temporary (v36+): one line per cover, until the flash is confirmed gone.
-    const now = performance.now();
-    log('[shorts] cover ' + c.id + ' off via ' + how + ' after ' + Math.round(now - c.t0) + 'ms' +
-      (c.played ? ' (' + Math.round(now - c.played) + 'ms after playing)' : ' (never playing)') +
-      ', image ' + c.img + (c.others ? ', ' + c.others + ' other video(s) covered when it went on' : ''));
   }
   function coverOn(v) {
     const m = /^\/shorts\/([\w-]{6,})/.exec(location.pathname);
-    if (!m) { covers.forEach(function (c) { coverOff(c, 'left Shorts'); }); return; }
+    if (!m) { covers.forEach(coverOff); return; }
     const box = v.closest('.html5-video-container') || v.parentElement;
     if (!box) return;
     const old = covers.get(v);
     if (old && old.id === m[1]) return;  // second emptied/loadstart of the same load
-    if (old) coverOff(old, 'next Short');
+    if (old) coverOff(old);
     const src = 'https://i.ytimg.com/vi/' + m[1] + '/frame0.jpg';
-    const c = { box: box, v: v, id: m[1], t0: performance.now(), img: 'not loaded yet', played: 0, others: covers.size };
+    const c = { box: box, v: v, id: m[1], played: 0, uncovering: false };
     covers.set(v, c);
-    // Same URL as the CSS background: starts the download right away, and the log shows
-    // whether the cover had anything to show.
-    const img = new Image();
-    img.onload = function () { c.img = 'loaded in ' + Math.round(performance.now() - c.t0) + 'ms'; };
-    img.onerror = function () { c.img = 'failed to load'; };
-    img.src = src;
+    new Image().src = src;  // start the download now (v36: fewer flashes once this was added)
     box.style.setProperty('--byt-cover', 'url("' + src + '")');
     box.setAttribute(COVER_ATTR, '');
-    setTimeout(function () { coverOff(c, '4s timeout'); }, 4000);
+    setTimeout(function () { coverOff(c); }, 4000);
   }
   // A frame has been drawn: uncover once HOLD_MS have passed since "playing", on the next
   // animation frame.
-  function frameShown(c, how) {
+  function frameShown(c) {
     if (c.uncovering) return;
     c.uncovering = true;
     const wait = c.played ? Math.max(0, HOLD_MS - (performance.now() - c.played)) : HOLD_MS;
-    setTimeout(function () {
-      requestAnimationFrame(function () { coverOff(c, how + (wait > 20 ? ', held ' + Math.round(wait) + 'ms' : '')); });
-    }, wait);
+    setTimeout(function () { requestAnimationFrame(function () { coverOff(c); }); }, wait);
   }
   style.textContent += `
     [${COVER_ATTR}]::after { content: ""; position: absolute; top: 0; left: 0; right: 0; bottom: 0;
@@ -429,14 +417,14 @@
     if (!c) return;
     if (!c.played) c.played = performance.now();
     if (v.requestVideoFrameCallback) {
-      try { v.requestVideoFrameCallback(function () { frameShown(c, 'frame drawn'); }); } catch (err) { /* ignore */ }
+      try { v.requestVideoFrameCallback(function () { frameShown(c); }); } catch (err) { /* ignore */ }
     }
     // Fallbacks: time moving means frames are being drawn; never cover a playing video long.
-    setTimeout(function () { coverOff(c, '1.5s after playing'); }, 1500);
+    setTimeout(function () { coverOff(c); }, 1500);
   }, true);
   document.addEventListener('timeupdate', function (e) {
     const c = covers.get(e.target);
-    if (c && e.target.currentTime > 0.05) frameShown(c, 'time moving');
+    if (c && e.target.currentTime > 0.05) frameShown(c);
   }, true);
 
   document.addEventListener('touchend', function (e) {
