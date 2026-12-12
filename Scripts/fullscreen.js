@@ -361,76 +361,46 @@
   // (thumbnail -> black -> video). (v32's <video poster> wasn't drawn in that gap.) So: from
   // the moment the Short starts loading, cover the video with its own first frame
   // (frame0.jpg) and remove the cover only once a frame has actually been drawn.
+  // v38: one cover per <video>. Sometimes a second <video> starts loading while the first is
+  // still covered; with a single cover, the first lost it 3ms after it started playing,
+  // before any frame was drawn, and flashed black.
   const COVER_ATTR = 'data-byt-cover';
-  let cover = null;  // { box, v, id, token, t0, img, played }
-  // v36 (temporary): one log line per cover, to find out why the flash still happens sometimes.
-  function playerVideoId() {
-    try {
-      const p = document.querySelector('#movie_player');
-      const d = p && p.getVideoData && p.getVideoData();
-      return (d && d.video_id) || '?';
-    } catch (e) { return '?'; }
-  }
-  let lastTouchEnd = 0, urlShortAt = 0, urlShortId = '';
-  document.addEventListener('touchend', function () { lastTouchEnd = performance.now(); }, { passive: true, capture: true });
-  function noteShortsUrl() {
-    const m = /^\/shorts\/([\w-]{6,})/.exec(location.pathname);
-    if (m && m[1] !== urlShortId) { urlShortId = m[1]; urlShortAt = performance.now(); }
-  }
-  window.addEventListener('byt-navigate', noteShortsUrl);
-  window.addEventListener('popstate', noteShortsUrl);
-  // gap after: does the video go blank again soon after the cover came off?
-  function watchAfterOff(c) {
-    const v = c.v, t = performance.now(), seen = {};
-    const types = ['waiting', 'emptied', 'stalled', 'pause', 'seeking'];
-    const on = function (e) {
-      if (seen[e.type]) return;
-      seen[e.type] = true;
-      log('[shorts] ' + c.id + ': ' + e.type + ' ' + Math.round(performance.now() - t) + 'ms after the cover came off (readyState ' + v.readyState + ')');
-    };
-    types.forEach(function (type) { v.addEventListener(type, on); });
-    setTimeout(function () { types.forEach(function (type) { v.removeEventListener(type, on); }); }, 1000);
-  }
-  function coverOff(how) {
-    if (!cover) return;
-    const c = cover;
-    cover = null;
+  const covers = new Map();  // video -> { box, v, id, t0, img, played, others }
+  function coverOff(c, how) {
+    if (covers.get(c.v) !== c) return;
+    covers.delete(c.v);
     c.box.removeAttribute(COVER_ATTR);
     c.box.style.removeProperty('--byt-cover');
+    // Temporary (v36+): one line per cover, until the flash is confirmed gone.
     const now = performance.now();
     log('[shorts] cover ' + c.id + ' off via ' + how + ' after ' + Math.round(now - c.t0) + 'ms' +
       (c.played ? ' (' + Math.round(now - c.played) + 'ms after playing)' : ' (never playing)') +
-      ', image ' + c.img + ', player video ' + playerVideoId() + ', ' + c.before);
-    if (how !== 'replaced' && how !== 'left Shorts') watchAfterOff(c);
+      ', image ' + c.img + (c.others ? ', ' + c.others + ' other video(s) covered when it went on' : ''));
   }
   function coverOn(v) {
     const m = /^\/shorts\/([\w-]{6,})/.exec(location.pathname);
-    if (!m) { coverOff('left Shorts'); return; }
+    if (!m) { covers.forEach(function (c) { coverOff(c, 'left Shorts'); }); return; }
     const box = v.closest('.html5-video-container') || v.parentElement;
     if (!box) return;
-    if (cover && cover.v === v && cover.id === m[1]) return;  // second emptied/loadstart of the same load
-    if (cover) coverOff('replaced');
-    const token = {};
+    const old = covers.get(v);
+    if (old && old.id === m[1]) return;  // second emptied/loadstart of the same load
+    if (old) coverOff(old, 'next Short');
     const src = 'https://i.ytimg.com/vi/' + m[1] + '/frame0.jpg';
-    const now = performance.now();
-    const c = { box: box, v: v, id: m[1], token: token, t0: now, img: 'not loaded yet', played: 0,
-      before: 'cover went on ' + (lastTouchEnd ? Math.round(now - lastTouchEnd) + 'ms after the last touch ended, ' : '') +
-        (urlShortId === m[1] ? Math.round(now - urlShortAt) + 'ms after the URL changed' : 'URL change not seen') };
-    cover = c;
-    // Same URL as the CSS background, so this tells us whether the cover had anything to show.
+    const c = { box: box, v: v, id: m[1], t0: performance.now(), img: 'not loaded yet', played: 0, others: covers.size };
+    covers.set(v, c);
+    // Same URL as the CSS background: starts the download right away, and the log shows
+    // whether the cover had anything to show.
     const img = new Image();
     img.onload = function () { c.img = 'loaded in ' + Math.round(performance.now() - c.t0) + 'ms'; };
     img.onerror = function () { c.img = 'failed to load'; };
     img.src = src;
     box.style.setProperty('--byt-cover', 'url("' + src + '")');
     box.setAttribute(COVER_ATTR, '');
-    setTimeout(function () { if (cover && cover.token === token) coverOff('4s timeout'); }, 4000);
+    setTimeout(function () { coverOff(c, '4s timeout'); }, 4000);
   }
   // A frame has been drawn: wait one more animation frame so it's on screen, then uncover.
-  function frameShown(how) {
-    const c = cover;
-    if (!c) return;
-    requestAnimationFrame(function () { if (cover === c) coverOff(how); });
+  function frameShown(c, how) {
+    requestAnimationFrame(function () { coverOff(c, how); });
   }
   style.textContent += `
     [${COVER_ATTR}]::after { content: ""; position: absolute; top: 0; left: 0; right: 0; bottom: 0;
@@ -444,17 +414,18 @@
   });
   document.addEventListener('playing', function (e) {
     const v = e.target;
-    if (!cover || cover.v !== v) return;
-    const c = cover;
+    const c = covers.get(v);
+    if (!c) return;
     if (!c.played) c.played = performance.now();
     if (v.requestVideoFrameCallback) {
-      try { v.requestVideoFrameCallback(function () { if (cover === c) frameShown('frame drawn'); }); } catch (err) { /* ignore */ }
+      try { v.requestVideoFrameCallback(function () { frameShown(c, 'frame drawn'); }); } catch (err) { /* ignore */ }
     }
     // Fallbacks: time moving means frames are being drawn; never cover a playing video long.
-    setTimeout(function () { if (cover === c) coverOff('1.5s after playing'); }, 1500);
+    setTimeout(function () { coverOff(c, '1.5s after playing'); }, 1500);
   }, true);
   document.addEventListener('timeupdate', function (e) {
-    if (cover && cover.v === e.target && e.target.currentTime > 0.05) frameShown('time moving');
+    const c = covers.get(e.target);
+    if (c && e.target.currentTime > 0.05) frameShown(c, 'time moving');
   }, true);
 
   document.addEventListener('touchend', function (e) {
