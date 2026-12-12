@@ -211,6 +211,51 @@
     });
     // Changing the theme from the Settings app backgrounds us; re-check on return.
     document.addEventListener('visibilitychange', function () { if (!document.hidden) check(); });
+
+    // YouTube seems to render the theme from a remembered value (cookie) that it only updates
+    // after the page loads, so a reload right after dark -> light still comes back dark. After
+    // each load, compare the page's actual background with the system theme and reload once
+    // more on a mismatch (at most once per 20 s, so it can't loop).
+    const parseDark = function (color) {
+      const m = /rgba?\(([\d.]+)[,\s]+([\d.]+)[,\s]+([\d.]+)(?:[,\s/]+([\d.]+))?/.exec(color || '');
+      if (!m || (m[4] !== undefined && parseFloat(m[4]) === 0)) return null; // transparent / unknown
+      return (0.299 * m[1] + 0.587 * m[2] + 0.114 * m[3]) < 128;
+    };
+    const pageDark = function () {
+      const els = [document.body, document.documentElement, document.querySelector('ytm-app')];
+      for (let i = 0; i < els.length; i++) {
+        if (!els[i]) continue;
+        const d = parseDark(getComputedStyle(els[i]).backgroundColor);
+        if (d !== null) return { dark: d, from: els[i].nodeName.toLowerCase() };
+      }
+      const meta = document.querySelector('meta[name="theme-color"]');
+      const c = meta && meta.getAttribute('content');
+      if (c && c.charAt(0) === '#' && c.length >= 7) {
+        const n = parseInt(c.slice(1, 7), 16);
+        return { dark: parseDark('rgb(' + (n >> 16) + ',' + ((n >> 8) & 255) + ',' + (n & 255) + ')'), from: 'meta' };
+      }
+      return null;
+    };
+    window.addEventListener('load', function () {
+      setTimeout(function () {
+        try {
+          const p = pageDark();
+          const want = mq.matches;
+          if (!p) { window.__bytLog('[theme] page theme unknown | html attrs:', attrs()); return; }
+          if (p.dark === want) return;
+          const KEY = 'bytThemeFixAt';
+          const last = parseInt(sessionStorage.getItem(KEY) || '0', 10);
+          if (Date.now() - last < 20000 || document.documentElement.classList.contains('byt-fs-active')) {
+            window.__bytLog('[theme] page is', p.dark ? 'dark' : 'light', 'but system is', want ? 'dark' : 'light', '- not reloading again');
+            return;
+          }
+          sessionStorage.setItem(KEY, String(Date.now()));
+          window.__bytLog('[theme] page came up', p.dark ? 'dark' : 'light', '(' + p.from + '), system is',
+            want ? 'dark' : 'light', '- reloading once more | html attrs:', attrs());
+          location.reload();
+        } catch (e) { window.__bytLog('[theme] page check failed', e); }
+      }, 1500);
+    });
   } catch (e) { window.__bytLog('[theme] check failed', e); }
 
   window.__bytLog('bridge loaded, scripts version', window.__BYT_VERSION, location.href);
