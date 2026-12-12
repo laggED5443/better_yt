@@ -133,12 +133,38 @@
   // "204 No Content" before they reach the blocker, and log every one so we can see them.
   const AD_URL = /doubleclick\.net|googlesyndication\.com|googleadservices\.com|youtube\.com\/(pagead\/|api\/stats\/ads|ptracking|get_midroll_)/;
   const adNetCounts = {};
+  function shortUrl(url) {
+    let key = String(url);
+    try {
+      const u = new URL(key, location.href);
+      key = (/googlevideo\.com$/.test(u.host) ? 'googlevideo' : u.host) + u.pathname;
+    } catch (e) { /* keep */ }
+    return key.slice(0, 90);
+  }
   function adNetLog(via, url, what) {
-    let key = url;
-    try { const u = new URL(url, location.href); key = u.host + u.pathname; } catch (e) { /* keep */ }
-    key = key.slice(0, 90);
+    const key = shortUrl(url);
     adNetCounts[key] = (adNetCounts[key] || 0) + 1;
-    if (adNetCounts[key] <= 3) log('[adnet] ' + via + ' ' + key + ' -> ' + what);
+    if (tracing()) trace('[adnet] ' + via + ' ' + key + ' -> ' + what);
+    else if (adNetCounts[key] <= 3) log('[adnet] ' + via + ' ' + key + ' -> ' + what);
+  }
+
+  // --- Ad trace (v19, diagnostic): from an ad starting until the real video plays (at
+  // most 20s), log every request with its timing and result, so we can see what the
+  // player waits on after the ads. A request the content blocker kills shows as FAILED.
+  let traceUntil = 0, traceT0 = 0;
+  function tracing() { return traceUntil > 0 && performance.now() < traceUntil; }
+  function trace(msg) {
+    if (tracing()) log('[trace] +' + Math.round(performance.now() - traceT0) + 'ms ' + msg);
+  }
+  function traceStart() {
+    if (!tracing()) { traceT0 = performance.now(); traceUntil = traceT0 + 20000; trace('start'); }
+  }
+  function traceEnd(why) { if (tracing()) { trace('end: ' + why); } traceUntil = 0; }
+  const TRACE_SKIP = /\/youtubei\/v1\/log_event|ytimg\.com|ggpht\.com/;
+  function traceRequest(via, url, t0) {
+    return function (what) {
+      trace(via + ' ' + shortUrl(url) + ' -> ' + what + ' (' + Math.round(performance.now() - t0) + 'ms)');
+    };
   }
   const origFetch = window.fetch;
   window.fetch = function (input) {
@@ -147,6 +173,14 @@
       if (AD_URL.test(url)) {
         adNetLog('fetch', url, 'stubbed 204');
         return Promise.resolve(new Response(null, { status: 204 }));
+      }
+      if (tracing() && !TRACE_SKIP.test(url)) {
+        const done = traceRequest('fetch', url, performance.now());
+        return origFetch.apply(window, arguments).then(function (r) {
+          done(String(r.status)); return r;
+        }, function (err) {
+          done('FAILED ' + (err && err.message || err)); throw err;
+        });
       }
     } catch (e) { /* fall through */ }
     return origFetch.apply(window, arguments);
@@ -171,6 +205,13 @@
         args[1] = 'data:text/plain,';
         return origXhrOpen.apply(this, args);
       }
+      if (tracing() && !TRACE_SKIP.test(String(url))) {
+        const done = traceRequest('xhr', url, performance.now());
+        const xhr = this;
+        xhr.addEventListener('loadend', function () {
+          done(xhr.status ? String(xhr.status) : 'FAILED (status 0)');
+        });
+      }
     } catch (e) { /* fall through */ }
     return origXhrOpen.apply(this, arguments);
   };
@@ -191,6 +232,31 @@
       },
     });
   } catch (e) { log('img hook failed', e); }
+  try {
+    const origSetAttr = Element.prototype.setAttribute;
+    Element.prototype.setAttribute = function (name, value) {
+      try {
+        if (this instanceof HTMLImageElement && String(name).toLowerCase() === 'src' && AD_URL.test(String(value))) {
+          this.src = value;  // goes through the src hook above
+          return;
+        }
+      } catch (e) { /* fall through */ }
+      return origSetAttr.apply(this, arguments);
+    };
+  } catch (e) { log('setAttribute hook failed', e); }
+  // Requests that don't go through fetch/XHR (scripts, iframes, media), while tracing.
+  try {
+    if (window.PerformanceObserver) {
+      new PerformanceObserver(function (list) {
+        if (!tracing()) return;
+        list.getEntries().forEach(function (en) {
+          if (en.initiatorType === 'fetch' || en.initiatorType === 'xmlhttprequest' ||
+              en.initiatorType === 'img' || TRACE_SKIP.test(en.name) || /^data:/.test(en.name)) return;
+          trace('resource(' + en.initiatorType + ') ' + shortUrl(en.name) + ' took ' + Math.round(en.duration) + 'ms');
+        });
+      }).observe({ type: 'resource', buffered: false });
+    }
+  } catch (e) { log('trace observer failed', e); }
 
   // --- Stuck-player watchdog: on /watch, if the main video started loading but has no data
   // after 6s (and no ad is showing), nudge the player; after 12s, reload the video in place.
@@ -240,7 +306,7 @@
   const SKIP_BUTTONS = '.ytp-ad-skip-button, .ytp-ad-skip-button-modern, .ytp-skip-ad-button, .ytp-ad-skip-button-container button';
   const ad = {
     start: 0, video: null, savedMuted: false, savedRate: 1, savedDefaultRate: 1,
-    dur: 0, target: -1, seeks: 0, count: 0, endedAt: 0,
+    dur: 0, target: -1, seeks: 0, count: 0, endedAt: 0, reloadedVid: '',
   };
   function fastForward(video) {
     const rates = [16, 8, 4, 2];
@@ -280,6 +346,21 @@
         try { player.playVideo(); } catch (e) { log('[ad] playVideo failed', e); }
       }
     }, 1500);
+    // v19 experiment: still stuck at 3.5s -> reload the video in place (once per video).
+    // playVideo() alone didn't help in v18 logs, and the watchdog's reload is only at 12s.
+    setTimeout(function () {
+      if (ad.endedAt !== endedAt || ad.start || location.pathname !== '/watch') return;
+      const player = document.querySelector('#movie_player');
+      if (!player || player.classList.contains('ad-showing') || !player.getPlayerState) return;
+      const vid = new URLSearchParams(location.search).get('v');
+      let state;
+      try { state = player.getPlayerState(); } catch (e) { return; }
+      if ((state === -1 || state === 5) && vid && player.loadVideoById && ad.reloadedVid !== vid) {
+        ad.reloadedVid = vid;
+        log('[ad] video still not started 3.5s after ad (playerState=' + state + '), reloading ' + vid);
+        try { player.loadVideoById(vid); } catch (e) { log('[ad] loadVideoById failed', e); }
+      }
+    }, 3500);
   }
 
   function adTick() {
@@ -290,6 +371,7 @@
     if (!ad.start) {
       ad.start = performance.now();
       ad.video = video;
+      traceStart();
       ad.savedMuted = video.muted;
       ad.savedRate = video.playbackRate > 2 ? 1 : (video.playbackRate || 1);
       ad.savedDefaultRate = video.defaultPlaybackRate > 2 ? 1 : (video.defaultPlaybackRate || 1);
@@ -344,6 +426,16 @@
     }, true);
   });
   setInterval(queueAdTick, 100);  // fallback, and catches the ad-showing class appearing
+  setInterval(function () {
+    if (!tracing()) return;
+    const p = document.querySelector('#movie_player');
+    const v = p && p.querySelector('video');
+    let state = '?';
+    try { state = p && p.getPlayerState ? p.getPlayerState() : 'none'; } catch (e) { state = 'err'; }
+    trace('state=' + state + (p && p.classList.contains('ad-showing') ? ' AD' : '') +
+      (v ? ' ready=' + v.readyState + ' net=' + v.networkState + ' t=' + v.currentTime.toFixed(1) +
+        ' dur=' + (isFinite(v.duration) ? Math.round(v.duration) : '-') : ' no video'));
+  }, 1000);
   // Log how long the real video took to start after the ad, to see where the wait is.
   document.addEventListener('playing', function (e) {
     if (!ad.endedAt || ad.start || !(e.target instanceof HTMLVideoElement)) return;
@@ -351,6 +443,7 @@
     if (!p || p.classList.contains('ad-showing')) return;
     log('[ad] video playing ' + Math.round(performance.now() - ad.endedAt) + 'ms after ad ended');
     ad.endedAt = 0;
+    traceEnd('real video playing');
   }, true);
 
   // --- Cosmetic: hide leftover ad containers
