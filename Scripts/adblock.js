@@ -176,8 +176,12 @@
       }
       if (tracing() && !TRACE_SKIP.test(url)) {
         const done = traceRequest('fetch', url, performance.now());
+        const media = /googlevideo\.com\/videoplayback/.test(url);
+        if (media) trace('fetch ' + shortUrl(url) + ' started');
         return origFetch.apply(window, arguments).then(function (r) {
-          done(String(r.status)); return r;
+          let size = '';
+          if (media) { try { size = ' ' + (r.headers.get('content-length') || '?') + 'B'; } catch (e) { /* ignore */ } }
+          done(String(r.status) + size); return r;
         }, function (err) {
           done('FAILED ' + (err && err.message || err)); throw err;
         });
@@ -303,6 +307,7 @@
   // run the handler right away, so each step follows as soon as the previous seek has
   // played, instead of waiting for a 250ms timer. A timer still runs as a fallback, and
   // the ad is hidden behind a black "Skipping ad" cover (CSS below).
+  const AD_STEP_MIN = 30;  // ads up to this many seconds are not jumped through
   const SKIP_BUTTONS = '.ytp-ad-skip-button, .ytp-ad-skip-button-modern, .ytp-skip-ad-button, .ytp-ad-skip-button-container button';
   const ad = {
     start: 0, video: null, savedMuted: false, savedRate: 1, savedDefaultRate: 1,
@@ -333,9 +338,10 @@
     }
     ad.start = 0; ad.video = null; ad.dur = 0; ad.target = -1; ad.seeks = 0; ad.count = 0;
     const endedAt = ad.endedAt = performance.now();
-    // If the real video is still "unstarted"/"cued" after the ad, nudge it. v19 traces showed
-    // the player fetches nothing for the real video until playVideo() (sent at 1.5s then),
-    // so v20 sends it at 0.3s too.
+    if (tracing()) traceUntil = Math.max(traceUntil, endedAt + 15000);
+    // If the real video is still "unstarted"/"cued" after the ad, nudge it. (v20 traces: the
+    // player fetches nothing for the real video for ~1.7s after the ad whatever we do. A
+    // reload at 3.5s (v19-v20) just brought the ads back, so it's gone.)
     [300, 1500].forEach(function (ms) {
       setTimeout(function () {
         if (ad.endedAt !== endedAt || ad.start) return;
@@ -344,26 +350,20 @@
         let state;
         try { state = player.getPlayerState(); } catch (e) { return; }
         if (state === -1 || state === 5) {
-          log('[ad] video not started ' + ms + 'ms after ad (playerState=' + state + '), calling playVideo()');
-          try { player.playVideo(); } catch (e) { log('[ad] playVideo failed', e); }
+          // v21 experiment: at 0.3s, seek to the current position (a seek makes the player
+          // request media); playVideo() at 0.3s did nothing in v20.
+          if (ms < 1000 && player.seekTo) {
+            let cur = 0;
+            try { cur = player.getCurrentTime ? player.getCurrentTime() || 0 : 0; } catch (e) { /* 0 */ }
+            log('[ad] video not started ' + ms + 'ms after ad (playerState=' + state + '), seekTo(' + cur.toFixed(1) + ')');
+            try { player.seekTo(cur, true); } catch (e) { log('[ad] seekTo failed', e); }
+          } else {
+            log('[ad] video not started ' + ms + 'ms after ad (playerState=' + state + '), calling playVideo()');
+            try { player.playVideo(); } catch (e) { log('[ad] playVideo failed', e); }
+          }
         }
       }, ms);
     });
-    // v19 experiment: still stuck at 3.5s -> reload the video in place (once per video).
-    // playVideo() alone didn't help in v18 logs, and the watchdog's reload is only at 12s.
-    setTimeout(function () {
-      if (ad.endedAt !== endedAt || ad.start || location.pathname !== '/watch') return;
-      const player = document.querySelector('#movie_player');
-      if (!player || player.classList.contains('ad-showing') || !player.getPlayerState) return;
-      const vid = new URLSearchParams(location.search).get('v');
-      let state;
-      try { state = player.getPlayerState(); } catch (e) { return; }
-      if ((state === -1 || state === 5) && vid && player.loadVideoById && ad.reloadedVid !== vid) {
-        ad.reloadedVid = vid;
-        log('[ad] video still not started 3.5s after ad (playerState=' + state + '), reloading ' + vid);
-        try { player.loadVideoById(vid); } catch (e) { log('[ad] loadVideoById failed', e); }
-      }
-    }, 3500);
   }
 
   function adTick() {
@@ -375,6 +375,7 @@
       ad.start = performance.now();
       ad.video = video;
       traceStart();
+      traceUntil = Math.max(traceUntil, ad.start + 20000);
       ad.savedMuted = video.muted;
       ad.savedRate = video.playbackRate > 2 ? 1 : (video.playbackRate || 1);
       ad.savedDefaultRate = video.defaultPlaybackRate > 2 ? 1 : (video.defaultPlaybackRate || 1);
@@ -430,7 +431,10 @@
     // milestone; a single jump to the end could leave the real video stuck), but no longer.
     if (isFinite(d) && d > 3 && d < 900 && !video.seeking && video.readyState >= 2 &&
         video.currentTime > Math.max(ad.target, 0) + 0.1) {
-      const marks = [0.25, 0.5, 0.75].map(function (f) { return d * f + 0.2; }).concat([d - 1]);
+      // v21: each jump costs ~0.5s (the decoder restarts), so short ads are faster played
+      // straight through at 16x (15s ad: ~0.9s vs ~2.3s with 4 jumps). Jump only on long ads.
+      const marks = d <= AD_STEP_MIN ? [] :
+        [0.25, 0.5, 0.75].map(function (f) { return d * f + 0.2; }).concat([d - 1]);
       for (let i = 0; i < marks.length; i++) {
         if (video.currentTime < marks[i] - 0.3) {
           ad.target = marks[i];
