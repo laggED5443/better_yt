@@ -63,7 +63,7 @@ Native calls `window.__bytExitFullscreen()` when it needs to leave fullscreen.
 - **Most fixes belong in `Scripts/`**, because YouTube changes ad delivery and player internals often. Script changes are hot-reloaded: no rebuild or reinstall. **Always bump `Scripts/version.txt` when changing any script.** The user pushes to `main`, waits about 5 minutes for the raw-file cache, and relaunches the app.
 - Changes under `Scripts/**` and `**.md` don't trigger a CI build (`paths-ignore`). Native changes do, and the user then has to reinstall with Sideloadly.
 - Keep the scripts plain ES2017-ish JavaScript with no build step. Each script starts with an idempotency guard (`window.__bytXxx`), wraps risky code in try/catch, and logs through `__bytLog` with a `[name]` prefix, so problems show up in the overlay.
-- Node isn't installed in WSL, so there's no local JS syntax check unless you install it.
+- Node is installed via nvm (non-interactive shells must load it first: `. ~/.nvm/nvm.sh`). Before every script push, run `node --check` on each file in `Scripts/`; a syntax error silently disables that whole script on the phone.
 - Diagnosis happens on the phone: ask the user to open the debug overlay (three-finger tap) and copy the log.
 
 ## Out of scope for v1 (possible later work)
