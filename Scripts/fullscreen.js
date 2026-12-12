@@ -26,6 +26,7 @@
   let savedViewport = null;
   let fsPageKey = '';
   let relatedOpen = false; // user swiped up in fullscreen -> YouTube's "More videos" panel is open
+  let noEnterUntil = 0;     // no re-entering fullscreen until then (after a swipe-down exit)
   let relatedCheck = null; // pending check after a swipe up in fullscreen
   const SWIPE_MAX_MS = 1000; // a slower drag isn't a swipe (v31: was 700)
 
@@ -210,6 +211,13 @@
   }
 
   function enter(requested) {
+    // v32: right after a swipe-down exit, YouTube's own handler for the same swipe saw "not
+    // fullscreen" and toggled it back on (the video rotated to portrait and straight back).
+    if (Date.now() < noEnterUntil) {
+      log('enter blocked: just exited by swipe down (requested=' + describe(requested) + ') ' + callerStack());
+      fire(requested);  // tell the page it's still not fullscreen
+      return;
+    }
     const target = pickTarget(requested);
     if (!target) { log('enter: no player element'); return; }
     if (fsEl === target) { log('enter ignored: already fullscreen'); return; }
@@ -398,6 +406,31 @@
   window.addEventListener('popstate', updateWatchClass);
   updateWatchClass();
 
+  // ---- Shorts black flash (v32). m.youtube plays every Short in the same <video>: on a swipe
+  // it empties it and loads the next one, and until the first frame is decoded the element
+  // paints black over the thumbnail (thumbnail -> black -> video). A poster of the Short's
+  // first frame fills that gap. Off Shorts, our poster is removed again.
+  let posterLogs = 0;
+  function setShortsPoster(e) {
+    const v = e.target;
+    if (!(v instanceof HTMLVideoElement)) return;
+    const m = /^\/shorts\/([\w-]{6,})/.exec(location.pathname);
+    const had = v.getAttribute('data-byt-poster');
+    if (!m) {
+      if (had) { v.removeAttribute('poster'); v.removeAttribute('data-byt-poster'); }
+      return;
+    }
+    if (had === m[1]) return;
+    v.setAttribute('poster', 'https://i.ytimg.com/vi/' + m[1] + '/frame0.jpg');
+    v.setAttribute('data-byt-poster', m[1]);
+    if (posterLogs < 3) { posterLogs++; log('[shorts] poster set for ' + m[1] + ' on ' + e.type); }
+  }
+  ['emptied', 'loadstart'].forEach(function (type) {
+    document.addEventListener(type, function (e) {
+      try { setShortsPoster(e); } catch (err) { log('[shorts] poster failed', err); }
+    }, true);
+  });
+
   // Portrait swipe down on the player: go back to the previous page. (m.youtube.com has no
   // mini-player, so the video stops, like closing it.)
   function goBack() {
@@ -460,6 +493,7 @@
         relatedOpen = false;
         return;
       }
+      noEnterUntil = Date.now() + 1000;
       exit('swipe down (started on ' + describe(startTarget) + ')');
     }
   }, { passive: true, capture: true });
