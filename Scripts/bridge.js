@@ -164,6 +164,77 @@
       if (isHome()) { try { homeFeed = feedIds() || homeFeed; } catch (e) { /* ignore */ } }
     }, { passive: true, capture: true });
 
+    // Shorts flash (v30, temporary): opening or swiping to a Short shows its first frame,
+    // flashes black, then the frame again before it plays. For 3s after a Short opens, sample
+    // every animation frame what's stacked at the screen center and the state of the video
+    // there, and log each change, to see which layer goes black and why.
+    let shortsRun = null;
+    const shortDesc = function (el) {
+      if (!el || !el.tagName) return '-';
+      let s = el.tagName.toLowerCase();
+      if (el.id) s += '#' + el.id;
+      const cls = typeof el.className === 'string' ? el.className.trim().split(/\s+/).slice(0, 2).join('.') : '';
+      if (cls) s += '.' + cls;
+      return s.slice(0, 50);
+    };
+    const shortsState = function () {
+      const cx = window.innerWidth / 2, cy = window.innerHeight / 2;
+      const stack = document.elementsFromPoint ? document.elementsFromPoint(cx, cy) : [];
+      let v = null;
+      for (let i = 0; i < stack.length; i++) {
+        if (stack[i] instanceof HTMLVideoElement) { v = stack[i]; break; }
+        const inner = stack[i].querySelector && stack[i].querySelector('video');
+        if (inner && inner.getClientRects().length) { const r = inner.getBoundingClientRect(); if (r.top <= cy && r.bottom >= cy) { v = inner; break; } }
+      }
+      const top = stack.slice(0, 3).map(shortDesc).join(' > ');
+      if (!v) return 'top=' + top + ' | no video';
+      const cs = getComputedStyle(v);
+      const player = v.closest('.html5-video-player');
+      const src = v.currentSrc || v.src || '';
+      return 'top=' + top + ' | video ' + (Array.prototype.indexOf.call(document.querySelectorAll('video'), v)) +
+        ' rs=' + v.readyState + (v.currentTime > 0 ? ' t>0' : ' t=0') + (v.paused ? ' paused' : ' playing') +
+        (v.seeking ? ' seeking' : '') + ' src=' + (src ? src.slice(-6) : 'none') +
+        ' op=' + cs.opacity + ' vis=' + cs.visibility + ' disp=' + cs.display +
+        (player && player.classList.contains('ad-showing') ? ' AD-SHOWING' : '') +
+        (player && player.classList.contains('unstarted-mode') ? ' unstarted' : '');
+    };
+    const watchShort = function (why) {
+      if (location.pathname.indexOf('/shorts') !== 0) return;
+      const run = { t: performance.now(), last: '', lines: 0 };
+      shortsRun = run;
+      window.__bytLog('[shortsflash] start (' + why + ') ' + location.pathname.slice(0, 30));
+      const step = function () {
+        if (shortsRun !== run) return;
+        const ms = performance.now() - run.t;
+        if (ms > 3000 || run.lines >= 40) { window.__bytLog('[shortsflash] end'); return; }
+        try {
+          const s = shortsState();
+          if (s !== run.last) { run.last = s; run.lines++; window.__bytLog('[shortsflash] +' + Math.round(ms) + 'ms ' + s); }
+        } catch (e) { window.__bytLog('[shortsflash] error', e); run.lines = 99; }
+        requestAnimationFrame(step);
+      };
+      requestAnimationFrame(step);
+    };
+    ['pushState', 'replaceState'].forEach(function (name) {
+      const orig = history[name];
+      history[name] = function () {
+        const before = location.pathname;
+        const r = orig.apply(this, arguments);
+        try { if (location.pathname !== before) watchShort(name); } catch (e) { /* ignore */ }
+        return r;
+      };
+    });
+    window.addEventListener('popstate', function () { watchShort('popstate'); });
+    document.addEventListener('DOMContentLoaded', function () { watchShort('page load'); });
+    // Video events on Shorts that the milestone log above leaves out.
+    ['seeking', 'seeked', 'pause', 'play', 'resize'].forEach(function (type) {
+      document.addEventListener(type, function (e) {
+        if (!(e.target instanceof HTMLVideoElement) || location.pathname.indexOf('/shorts') !== 0) return;
+        perf('video ' + type + ' ready=' + e.target.readyState + ' t=' + e.target.currentTime.toFixed(2) +
+          ' idx=' + Array.prototype.indexOf.call(document.querySelectorAll('video'), e.target));
+      }, true);
+    });
+
     // Main thread stalls: a 200ms timer that fires much later means JS was busy.
     let last = performance.now();
     setInterval(function () {
