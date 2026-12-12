@@ -15,10 +15,11 @@
   };
 
   // Keys whose value is ad data -> deleted wherever they appear.
-  // EXPERIMENT: v13 stripped these and the player waited 3-16s before loading the video.
-  // v22 tries again, now that "[watch] video playing N ms after opening" measures it; with
-  // layer 3 (skip ads that play) the real video starts ~4-5s after opening. If stripping
-  // isn't clearly better, set this back to false.
+  // On since v22. When YouTube schedules ads for a video, the real video starts ~4-5s after
+  // opening whatever we do: ads stripped, or ads played and skipped at 16x (v19-v22 traces:
+  // the player's first media request gets an instant answer, then nothing for ~4s). With
+  // stripping you just never see the ad. v13 saw 3-16s stalls with it; if those come back,
+  // set this to false and layer 3 handles ads alone. Videos with no ads aren't affected.
   const STRIP_PLAYER_ADS = true;
   const AD_KEYS = new Set(STRIP_PLAYER_ADS ? [
     'adPlacements', 'playerAds', 'adSlots', 'adBreakHeartbeatParams', 'adBreakParams',
@@ -33,7 +34,7 @@
     'merchandiseShelfRenderer', 'mealbarPromoRenderer',
   ]);
 
-  const watch = { t: 0, vid: '', stripped: false, hadAd: false };
+  const watch = { t: 0, vid: '', stripped: false, hadAd: false, slowLogged: false };
   let removed = 0;
   let removedNames = [];  // what the current clean() call removed, for the log
 
@@ -88,7 +89,7 @@
     const t0 = performance.now();
     try { prune(obj, 0, 'root'); } catch (e) { log('prune error', e); }
     const ms = Math.round(performance.now() - t0);
-    if (removed > before && removedNames.some(function (n) { return /^(adPlacements|playerAds|adSlots|adBreak)/.test(n); })) {
+    if (removed > before && removedNames.some(function (n) { return /^(adPlacements|playerAds|adSlots)@/.test(n); })) {
       watch.stripped = true;
     }
     if (removed > before) log('removed', removed - before, 'ad entries from', where, 'in', ms + 'ms:', removedNames.slice(0, 6).join(', '));
@@ -149,28 +150,9 @@
   function adNetLog(via, url, what) {
     const key = shortUrl(url);
     adNetCounts[key] = (adNetCounts[key] || 0) + 1;
-    if (tracing()) trace('[adnet] ' + via + ' ' + key + ' -> ' + what);
-    else if (adNetCounts[key] <= 3) log('[adnet] ' + via + ' ' + key + ' -> ' + what);
+    if (adNetCounts[key] <= 3) log('[adnet] ' + via + ' ' + key + ' -> ' + what);
   }
 
-  // --- Ad trace (v19, diagnostic): from an ad starting until the real video plays (at
-  // most 20s), log every request with its timing and result, so we can see what the
-  // player waits on after the ads. A request the content blocker kills shows as FAILED.
-  let traceUntil = 0, traceT0 = 0;
-  function tracing() { return traceUntil > 0 && performance.now() < traceUntil; }
-  function trace(msg) {
-    if (tracing()) log('[trace] +' + Math.round(performance.now() - traceT0) + 'ms ' + msg);
-  }
-  function traceStart() {
-    if (!tracing()) { traceT0 = performance.now(); traceUntil = traceT0 + 20000; trace('start'); }
-  }
-  function traceEnd(why) { if (tracing()) { trace('end: ' + why); } traceUntil = 0; }
-  const TRACE_SKIP = /\/youtubei\/v1\/log_event|ytimg\.com|ggpht\.com/;
-  function traceRequest(via, url, t0) {
-    return function (what) {
-      trace(via + ' ' + shortUrl(url) + ' -> ' + what + ' (' + Math.round(performance.now() - t0) + 'ms)');
-    };
-  }
   const origFetch = window.fetch;
   window.fetch = function (input) {
     try {
@@ -178,18 +160,6 @@
       if (AD_URL.test(url)) {
         adNetLog('fetch', url, 'stubbed 204');
         return Promise.resolve(new Response(null, { status: 204 }));
-      }
-      if (tracing() && !TRACE_SKIP.test(url)) {
-        const done = traceRequest('fetch', url, performance.now());
-        const media = /googlevideo\.com\/videoplayback/.test(url);
-        if (media) trace('fetch ' + shortUrl(url) + ' started');
-        return origFetch.apply(window, arguments).then(function (r) {
-          let size = '';
-          if (media) { try { size = ' ' + (r.headers.get('content-length') || '?') + 'B'; } catch (e) { /* ignore */ } }
-          done(String(r.status) + size); return r;
-        }, function (err) {
-          done('FAILED ' + (err && err.message || err)); throw err;
-        });
       }
     } catch (e) { /* fall through */ }
     return origFetch.apply(window, arguments);
@@ -213,13 +183,6 @@
         args[0] = 'GET';
         args[1] = 'data:text/plain,';
         return origXhrOpen.apply(this, args);
-      }
-      if (tracing() && !TRACE_SKIP.test(String(url))) {
-        const done = traceRequest('xhr', url, performance.now());
-        const xhr = this;
-        xhr.addEventListener('loadend', function () {
-          done(xhr.status ? String(xhr.status) : 'FAILED (status 0)');
-        });
       }
     } catch (e) { /* fall through */ }
     return origXhrOpen.apply(this, arguments);
@@ -253,19 +216,6 @@
       return origSetAttr.apply(this, arguments);
     };
   } catch (e) { log('setAttribute hook failed', e); }
-  // Requests that don't go through fetch/XHR (scripts, iframes, media), while tracing.
-  try {
-    if (window.PerformanceObserver) {
-      new PerformanceObserver(function (list) {
-        if (!tracing()) return;
-        list.getEntries().forEach(function (en) {
-          if (en.initiatorType === 'fetch' || en.initiatorType === 'xmlhttprequest' ||
-              en.initiatorType === 'img' || TRACE_SKIP.test(en.name) || /^data:/.test(en.name)) return;
-          trace('resource(' + en.initiatorType + ') ' + shortUrl(en.name) + ' took ' + Math.round(en.duration) + 'ms');
-        });
-      }).observe({ type: 'resource', buffered: false });
-    }
-  } catch (e) { log('trace observer failed', e); }
 
   // --- Stuck-player watchdog: on /watch, if the main video started loading but has no data
   // after 6s (and no ad is showing), nudge the player; after 12s, reload the video in place.
@@ -342,33 +292,9 @@
       } catch (e) { /* ignore */ }
     }
     ad.start = 0; ad.video = null; ad.dur = 0; ad.target = -1; ad.seeks = 0; ad.count = 0;
-    const endedAt = ad.endedAt = performance.now();
-    if (tracing()) traceUntil = Math.max(traceUntil, endedAt + 15000);
-    // If the real video is still "unstarted"/"cued" after the ad, nudge it. (v20 traces: the
-    // player fetches nothing for the real video for ~1.7s after the ad whatever we do. A
-    // reload at 3.5s (v19-v20) just brought the ads back, so it's gone.)
-    [300, 1500].forEach(function (ms) {
-      setTimeout(function () {
-        if (ad.endedAt !== endedAt || ad.start) return;
-        const player = document.querySelector('#movie_player');
-        if (!player || player.classList.contains('ad-showing') || !player.getPlayerState) return;
-        let state;
-        try { state = player.getPlayerState(); } catch (e) { return; }
-        if (state === -1 || state === 5) {
-          // v21 experiment: at 0.3s, seek to the current position (a seek makes the player
-          // request media); playVideo() at 0.3s did nothing in v20.
-          if (ms < 1000 && player.seekTo) {
-            let cur = 0;
-            try { cur = player.getCurrentTime ? player.getCurrentTime() || 0 : 0; } catch (e) { /* 0 */ }
-            log('[ad] video not started ' + ms + 'ms after ad (playerState=' + state + '), seekTo(' + cur.toFixed(1) + ')');
-            try { player.seekTo(cur, true); } catch (e) { log('[ad] seekTo failed', e); }
-          } else {
-            log('[ad] video not started ' + ms + 'ms after ad (playerState=' + state + '), calling playVideo()');
-            try { player.playVideo(); } catch (e) { log('[ad] playVideo failed', e); }
-          }
-        }
-      }, ms);
-    });
+    ad.endedAt = performance.now();
+    // (v19-v21 tried playVideo()/seekTo()/reload after the ad to start the real video
+    // sooner; none helped, the reload brought the ads back. The ~4s wait is YouTube's.)
   }
 
   function adTick() {
@@ -379,8 +305,6 @@
     if (!ad.start) {
       ad.start = performance.now();
       ad.video = video;
-      traceStart();
-      traceUntil = Math.max(traceUntil, ad.start + 20000);
       ad.savedMuted = video.muted;
       ad.savedRate = video.playbackRate > 2 ? 1 : (video.playbackRate || 1);
       ad.savedDefaultRate = video.defaultPlaybackRate > 2 ? 1 : (video.defaultPlaybackRate || 1);
@@ -469,23 +393,6 @@
     }, true);
   });
   setInterval(queueAdTick, 100);  // fallback, and catches the ad-showing class appearing
-  function bufText(v) {
-    const parts = [];
-    try {
-      for (let i = 0; i < v.buffered.length; i++) parts.push(v.buffered.start(i).toFixed(1) + '-' + v.buffered.end(i).toFixed(1));
-    } catch (e) { /* ignore */ }
-    return parts.join(',') || 'none';
-  }
-  setInterval(function () {
-    if (!tracing()) return;
-    const p = document.querySelector('#movie_player');
-    const v = p && p.querySelector('video');
-    let state = '?';
-    try { state = p && p.getPlayerState ? p.getPlayerState() : 'none'; } catch (e) { state = 'err'; }
-    trace('state=' + state + (p && p.classList.contains('ad-showing') ? ' AD' : '') +
-      (v ? ' ready=' + v.readyState + ' net=' + v.networkState + ' t=' + v.currentTime.toFixed(1) +
-        ' dur=' + (isFinite(v.duration) ? Math.round(v.duration) : '-') + ' buf=' + bufText(v) : ' no video'));
-  }, 1000);
   // Log how long the real video took to start after the ad, to see where the wait is.
   document.addEventListener('playing', function (e) {
     if (!ad.endedAt || ad.start || !(e.target instanceof HTMLVideoElement)) return;
@@ -493,18 +400,15 @@
     if (!p || p.classList.contains('ad-showing')) return;
     log('[ad] video playing ' + Math.round(performance.now() - ad.endedAt) + 'ms after ad ended');
     ad.endedAt = 0;
-    traceEnd('real video playing');
   }, true);
 
-  // --- Watch-open timing (v22): how long from opening a /watch page until the real video
-  // plays, and whether ads were stripped from its player data. While stripping, every
-  // opening is traced (see [trace]) to see what the player waits on.
+  // --- Watch-open timing: how long from opening a /watch page until the real video plays,
+  // and whether ads were stripped from its player data or played (and were skipped).
   function onNavigate() {
     if (location.pathname !== '/watch') { watch.t = 0; watch.vid = ''; return; }
     const vid = new URLSearchParams(location.search).get('v') || '';
     if (vid === watch.vid) return;  // e.g. replaceState adding &ra=m
-    watch.vid = vid; watch.t = performance.now(); watch.stripped = false; watch.hadAd = false;
-    if (STRIP_PLAYER_ADS) { traceEnd('new page'); traceStart(); }
+    watch.vid = vid; watch.t = performance.now(); watch.stripped = false; watch.hadAd = false; watch.slowLogged = false;
   }
   ['pushState', 'replaceState'].forEach(function (name) {
     const orig = history[name];
@@ -524,8 +428,39 @@
     log('[watch] video playing ' + Math.round(performance.now() - watch.t) + 'ms after opening ' + watch.vid +
       ' (player ads stripped: ' + (watch.stripped ? 'yes' : 'no') + ', ad played: ' + (watch.hadAd ? 'yes' : 'no') + ')');
     watch.t = 0;
-    traceEnd('real video playing');
+    updateBadge();
   }, true);
+
+  // --- Wait badge (v23): while a /watch video hasn't started yet, a small label on the
+  // player says if that's because of an ad we removed or skipped (YouTube then holds the
+  // video ~4-5s), so it can be told apart from a network/video problem. No label = no ad
+  // was involved, so a long wait is something else. Past 8s it says so.
+  const WAIT_SLOW_MS = 8000;
+  let badgeEl = null, badgeText = '';
+  function waitText() {
+    if (!watch.t || location.pathname !== '/watch') return '';
+    const reason = watch.hadAd ? 'Ad skipped' : watch.stripped ? 'Ad removed' : '';
+    if (!reason) return '';
+    const ms = performance.now() - watch.t;
+    if (ms > 30000) return '';
+    if (ms < WAIT_SLOW_MS) return reason + ' \u00b7 video starts in a few seconds';
+    if (!watch.slowLogged) {
+      watch.slowLogged = true;
+      log('[watch] ' + watch.vid + ' still not playing after ' + WAIT_SLOW_MS + 'ms (' + reason.toLowerCase() + '): longer than the usual ad hold, likely network');
+    }
+    return reason + ' \u00b7 still loading, slower than usual';
+  }
+  function updateBadge() {
+    try {
+      const p = document.querySelector('#movie_player');
+      const text = p ? waitText() : '';
+      if (badgeEl && (badgeEl !== p || !text)) { badgeEl.removeAttribute('data-byt-wait'); badgeEl = null; badgeText = ''; }
+      if (p && text && (badgeEl !== p || badgeText !== text)) {
+        p.setAttribute('data-byt-wait', text); badgeEl = p; badgeText = text;
+      }
+    } catch (e) { /* ignore */ }
+  }
+  setInterval(updateBadge, 250);
 
   // --- Cosmetic: hide leftover ad containers
   const css = [
@@ -540,7 +475,13 @@
     '\n#movie_player.ad-showing::after { content: "Skipping ad\u2026"; position: absolute;' +
     ' top: 0; left: 0; right: 0; bottom: 0; z-index: 2147483000; background: #000;' +
     ' color: #aaa; font: 14px -apple-system, sans-serif; display: flex;' +
-    ' align-items: center; justify-content: center; pointer-events: none; }';
+    ' align-items: center; justify-content: center; pointer-events: none; }' +
+    // Wait badge (see above).
+    '\n#movie_player[data-byt-wait]:not(.ad-showing)::after { content: attr(data-byt-wait);' +
+    ' position: absolute; left: 50%; bottom: 16px; transform: translateX(-50%);' +
+    ' z-index: 2147483000; background: rgba(0,0,0,0.75); color: #fff;' +
+    ' font: 13px -apple-system, sans-serif; padding: 6px 12px; border-radius: 14px;' +
+    ' white-space: nowrap; pointer-events: none; }';
   const style = document.createElement('style');
   style.textContent = css;
   (document.head || document.documentElement).appendChild(style);
