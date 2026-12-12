@@ -364,6 +364,11 @@
   // v38: one cover per <video>. Sometimes a second <video> starts loading while the first is
   // still covered; with a single cover, the first lost it 3ms after it started playing,
   // before any frame was drawn, and flashed black.
+  // v40: and never before HOLD_MS after "playing". Going back to a Short whose video is already
+  // downloaded, "frame drawn" came 7-76ms after playing, but iOS still took ~200-300ms to put
+  // the frame on screen, so the Short flashed black almost every time. (Brightness checks in
+  // v39 showed the video's first frames weren't black.) Normal swipes take ~300ms anyway.
+  const HOLD_MS = 300;
   const COVER_ATTR = 'data-byt-cover';
   const covers = new Map();  // video -> { box, v, id, t0, img, played, others }
   function coverOff(c, how) {
@@ -398,9 +403,15 @@
     box.setAttribute(COVER_ATTR, '');
     setTimeout(function () { coverOff(c, '4s timeout'); }, 4000);
   }
-  // A frame has been drawn: wait one more animation frame so it's on screen, then uncover.
+  // A frame has been drawn: uncover once HOLD_MS have passed since "playing", on the next
+  // animation frame.
   function frameShown(c, how) {
-    requestAnimationFrame(function () { coverOff(c, how); });
+    if (c.uncovering) return;
+    c.uncovering = true;
+    const wait = c.played ? Math.max(0, HOLD_MS - (performance.now() - c.played)) : HOLD_MS;
+    setTimeout(function () {
+      requestAnimationFrame(function () { coverOff(c, how + (wait > 20 ? ', held ' + Math.round(wait) + 'ms' : '')); });
+    }, wait);
   }
   style.textContent += `
     [${COVER_ATTR}]::after { content: ""; position: absolute; top: 0; left: 0; right: 0; bottom: 0;
@@ -426,54 +437,6 @@
   document.addEventListener('timeupdate', function (e) {
     const c = covers.get(e.target);
     if (c && e.target.currentTime > 0.05) frameShown(c, 'time moving');
-  }, true);
-
-  // Temporary (v39): how bright is each frame actually drawn in the first second of a Short?
-  // The flash repeats on some Shorts more than others; if their first decoded frames are black,
-  // this shows it (e.g. "brightness 2,3,2,88,90"). 0 = black, 255 = white. YouTube feeds the
-  // video from a blob: URL, so reading its pixels from a canvas is allowed.
-  const probe = document.createElement('canvas');
-  probe.width = probe.height = 8;
-  let probeCtx = null, probeBlocked = false;
-  function brightness(v) {
-    if (probeBlocked) return -1;
-    try {
-      if (!probeCtx) probeCtx = probe.getContext('2d', { willReadFrequently: true });
-      probeCtx.drawImage(v, 0, 0, 8, 8);
-      const d = probeCtx.getImageData(0, 0, 8, 8).data;
-      let sum = 0;
-      for (let i = 0; i < d.length; i += 4) sum += 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
-      return Math.round(sum / 64);
-    } catch (e) {
-      probeBlocked = true;
-      log('[shorts] frame probe blocked: ' + (e && e.name));
-      return -1;
-    }
-  }
-  const probing = new WeakSet();
-  document.addEventListener('playing', function (e) {
-    const v = e.target;
-    const m = /^\/shorts\/([\w-]{6,})/.exec(location.pathname);
-    if (!m || !(v instanceof HTMLVideoElement) || !v.requestVideoFrameCallback || probing.has(v) || probeBlocked) return;
-    probing.add(v);
-    const id = m[1], t0 = performance.now(), vals = [];
-    let finished = false;
-    const done = function () {
-      if (finished) return;
-      finished = true;
-      probing.delete(v);
-      if (vals.length) log('[shorts] ' + id + ' ' + v.videoWidth + 'x' + v.videoHeight + ' first frames brightness: ' + vals.join(','));
-    };
-    const onFrame = function () {
-      if (finished) return;
-      const b = brightness(v);
-      if (b < 0) { finished = true; probing.delete(v); return; }
-      vals.push(b);
-      if (vals.length >= 15 || performance.now() - t0 > 1000) done();
-      else v.requestVideoFrameCallback(onFrame);
-    };
-    setTimeout(done, 1500);  // paused or stalled: don't block probing this <video> for good
-    try { v.requestVideoFrameCallback(onFrame); } catch (err) { done(); }
   }, true);
 
   document.addEventListener('touchend', function (e) {
