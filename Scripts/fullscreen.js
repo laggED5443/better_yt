@@ -371,6 +371,26 @@
       return (d && d.video_id) || '?';
     } catch (e) { return '?'; }
   }
+  let lastTouchEnd = 0, urlShortAt = 0, urlShortId = '';
+  document.addEventListener('touchend', function () { lastTouchEnd = performance.now(); }, { passive: true, capture: true });
+  function noteShortsUrl() {
+    const m = /^\/shorts\/([\w-]{6,})/.exec(location.pathname);
+    if (m && m[1] !== urlShortId) { urlShortId = m[1]; urlShortAt = performance.now(); }
+  }
+  window.addEventListener('byt-navigate', noteShortsUrl);
+  window.addEventListener('popstate', noteShortsUrl);
+  // gap after: does the video go blank again soon after the cover came off?
+  function watchAfterOff(c) {
+    const v = c.v, t = performance.now(), seen = {};
+    const types = ['waiting', 'emptied', 'stalled', 'pause', 'seeking'];
+    const on = function (e) {
+      if (seen[e.type]) return;
+      seen[e.type] = true;
+      log('[shorts] ' + c.id + ': ' + e.type + ' ' + Math.round(performance.now() - t) + 'ms after the cover came off (readyState ' + v.readyState + ')');
+    };
+    types.forEach(function (type) { v.addEventListener(type, on); });
+    setTimeout(function () { types.forEach(function (type) { v.removeEventListener(type, on); }); }, 1000);
+  }
   function coverOff(how) {
     if (!cover) return;
     const c = cover;
@@ -380,7 +400,8 @@
     const now = performance.now();
     log('[shorts] cover ' + c.id + ' off via ' + how + ' after ' + Math.round(now - c.t0) + 'ms' +
       (c.played ? ' (' + Math.round(now - c.played) + 'ms after playing)' : ' (never playing)') +
-      ', image ' + c.img + ', player video ' + playerVideoId());
+      ', image ' + c.img + ', player video ' + playerVideoId() + ', ' + c.before);
+    if (how !== 'replaced' && how !== 'left Shorts') watchAfterOff(c);
   }
   function coverOn(v) {
     const m = /^\/shorts\/([\w-]{6,})/.exec(location.pathname);
@@ -391,7 +412,10 @@
     if (cover) coverOff('replaced');
     const token = {};
     const src = 'https://i.ytimg.com/vi/' + m[1] + '/frame0.jpg';
-    const c = { box: box, v: v, id: m[1], token: token, t0: performance.now(), img: 'not loaded yet', played: 0 };
+    const now = performance.now();
+    const c = { box: box, v: v, id: m[1], token: token, t0: now, img: 'not loaded yet', played: 0,
+      before: 'cover went on ' + (lastTouchEnd ? Math.round(now - lastTouchEnd) + 'ms after the last touch ended, ' : '') +
+        (urlShortId === m[1] ? Math.round(now - urlShortAt) + 'ms after the URL changed' : 'URL change not seen') };
     cover = c;
     // Same URL as the CSS background, so this tells us whether the cover had anything to show.
     const img = new Image();
