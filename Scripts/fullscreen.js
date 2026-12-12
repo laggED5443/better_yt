@@ -362,32 +362,51 @@
   // the moment the Short starts loading, cover the video with its own first frame
   // (frame0.jpg) and remove the cover only once a frame has actually been drawn.
   const COVER_ATTR = 'data-byt-cover';
-  let cover = null;  // { box, v, id, token }
-  function coverOff() {
+  let cover = null;  // { box, v, id, token, t0, img, played }
+  // v36 (temporary): one log line per cover, to find out why the flash still happens sometimes.
+  function playerVideoId() {
+    try {
+      const p = document.querySelector('#movie_player');
+      const d = p && p.getVideoData && p.getVideoData();
+      return (d && d.video_id) || '?';
+    } catch (e) { return '?'; }
+  }
+  function coverOff(how) {
     if (!cover) return;
     const c = cover;
     cover = null;
     c.box.removeAttribute(COVER_ATTR);
     c.box.style.removeProperty('--byt-cover');
+    const now = performance.now();
+    log('[shorts] cover ' + c.id + ' off via ' + how + ' after ' + Math.round(now - c.t0) + 'ms' +
+      (c.played ? ' (' + Math.round(now - c.played) + 'ms after playing)' : ' (never playing)') +
+      ', image ' + c.img + ', player video ' + playerVideoId());
   }
   function coverOn(v) {
     const m = /^\/shorts\/([\w-]{6,})/.exec(location.pathname);
-    if (!m) { coverOff(); return; }
+    if (!m) { coverOff('left Shorts'); return; }
     const box = v.closest('.html5-video-container') || v.parentElement;
     if (!box) return;
     if (cover && cover.v === v && cover.id === m[1]) return;  // second emptied/loadstart of the same load
-    if (cover) coverOff();
+    if (cover) coverOff('replaced');
     const token = {};
-    cover = { box: box, v: v, id: m[1], token: token };
-    box.style.setProperty('--byt-cover', 'url("https://i.ytimg.com/vi/' + m[1] + '/frame0.jpg")');
+    const src = 'https://i.ytimg.com/vi/' + m[1] + '/frame0.jpg';
+    const c = { box: box, v: v, id: m[1], token: token, t0: performance.now(), img: 'not loaded yet', played: 0 };
+    cover = c;
+    // Same URL as the CSS background, so this tells us whether the cover had anything to show.
+    const img = new Image();
+    img.onload = function () { c.img = 'loaded in ' + Math.round(performance.now() - c.t0) + 'ms'; };
+    img.onerror = function () { c.img = 'failed to load'; };
+    img.src = src;
+    box.style.setProperty('--byt-cover', 'url("' + src + '")');
     box.setAttribute(COVER_ATTR, '');
-    setTimeout(function () { if (cover && cover.token === token) coverOff(); }, 4000);
+    setTimeout(function () { if (cover && cover.token === token) coverOff('4s timeout'); }, 4000);
   }
   // A frame has been drawn: wait one more animation frame so it's on screen, then uncover.
-  function frameShown() {
+  function frameShown(how) {
     const c = cover;
     if (!c) return;
-    requestAnimationFrame(function () { if (cover === c) coverOff(); });
+    requestAnimationFrame(function () { if (cover === c) coverOff(how); });
   }
   style.textContent += `
     [${COVER_ATTR}]::after { content: ""; position: absolute; top: 0; left: 0; right: 0; bottom: 0;
@@ -403,14 +422,15 @@
     const v = e.target;
     if (!cover || cover.v !== v) return;
     const c = cover;
+    if (!c.played) c.played = performance.now();
     if (v.requestVideoFrameCallback) {
-      try { v.requestVideoFrameCallback(function () { if (cover === c) frameShown(); }); } catch (err) { /* ignore */ }
+      try { v.requestVideoFrameCallback(function () { if (cover === c) frameShown('frame drawn'); }); } catch (err) { /* ignore */ }
     }
     // Fallbacks: time moving means frames are being drawn; never cover a playing video long.
-    setTimeout(function () { if (cover === c) coverOff(); }, 1500);
+    setTimeout(function () { if (cover === c) coverOff('1.5s after playing'); }, 1500);
   }, true);
   document.addEventListener('timeupdate', function (e) {
-    if (cover && cover.v === e.target && e.target.currentTime > 0.05) frameShown();
+    if (cover && cover.v === e.target && e.target.currentTime > 0.05) frameShown('time moving');
   }, true);
 
   document.addEventListener('touchend', function (e) {
