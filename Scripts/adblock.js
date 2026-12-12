@@ -15,10 +15,11 @@
   };
 
   // Keys whose value is ad data -> deleted wherever they appear.
-  // EXPERIMENT (v13): with these stripped, the player waits 3-16s before loading the video,
-  // apparently for ads that never come. Set to true to strip them again; while false,
-  // video ads are handled by layer 3 below (muted and skipped).
-  const STRIP_PLAYER_ADS = false;
+  // EXPERIMENT: v13 stripped these and the player waited 3-16s before loading the video.
+  // v22 tries again, now that "[watch] video playing N ms after opening" measures it; with
+  // layer 3 (skip ads that play) the real video starts ~4-5s after opening. If stripping
+  // isn't clearly better, set this back to false.
+  const STRIP_PLAYER_ADS = true;
   const AD_KEYS = new Set(STRIP_PLAYER_ADS ? [
     'adPlacements', 'playerAds', 'adSlots', 'adBreakHeartbeatParams', 'adBreakParams',
   ] : []);
@@ -32,6 +33,7 @@
     'merchandiseShelfRenderer', 'mealbarPromoRenderer',
   ]);
 
+  const watch = { t: 0, vid: '', stripped: false, hadAd: false };
   let removed = 0;
   let removedNames = [];  // what the current clean() call removed, for the log
 
@@ -86,6 +88,9 @@
     const t0 = performance.now();
     try { prune(obj, 0, 'root'); } catch (e) { log('prune error', e); }
     const ms = Math.round(performance.now() - t0);
+    if (removed > before && removedNames.some(function (n) { return /^(adPlacements|playerAds|adSlots|adBreak)/.test(n); })) {
+      watch.stripped = true;
+    }
     if (removed > before) log('removed', removed - before, 'ad entries from', where, 'in', ms + 'ms:', removedNames.slice(0, 6).join(', '));
     else if (ms > 30) log('prune of', where, 'took', ms + 'ms (nothing removed)');
     return obj;
@@ -488,6 +493,37 @@
     if (!p || p.classList.contains('ad-showing')) return;
     log('[ad] video playing ' + Math.round(performance.now() - ad.endedAt) + 'ms after ad ended');
     ad.endedAt = 0;
+    traceEnd('real video playing');
+  }, true);
+
+  // --- Watch-open timing (v22): how long from opening a /watch page until the real video
+  // plays, and whether ads were stripped from its player data. While stripping, every
+  // opening is traced (see [trace]) to see what the player waits on.
+  function onNavigate() {
+    if (location.pathname !== '/watch') { watch.t = 0; watch.vid = ''; return; }
+    const vid = new URLSearchParams(location.search).get('v') || '';
+    if (vid === watch.vid) return;  // e.g. replaceState adding &ra=m
+    watch.vid = vid; watch.t = performance.now(); watch.stripped = false; watch.hadAd = false;
+    if (STRIP_PLAYER_ADS) { traceEnd('new page'); traceStart(); }
+  }
+  ['pushState', 'replaceState'].forEach(function (name) {
+    const orig = history[name];
+    history[name] = function () {
+      const r = orig.apply(this, arguments);
+      try { onNavigate(); } catch (e) { /* ignore */ }
+      return r;
+    };
+  });
+  window.addEventListener('popstate', function () { try { onNavigate(); } catch (e) { /* ignore */ } });
+  try { onNavigate(); } catch (e) { /* ignore */ }
+  document.addEventListener('playing', function (e) {
+    if (!watch.t || !(e.target instanceof HTMLVideoElement)) return;
+    const p = e.target.closest('#movie_player');
+    if (!p) return;
+    if (p.classList.contains('ad-showing')) { watch.hadAd = true; return; }
+    log('[watch] video playing ' + Math.round(performance.now() - watch.t) + 'ms after opening ' + watch.vid +
+      ' (player ads stripped: ' + (watch.stripped ? 'yes' : 'no') + ', ad played: ' + (watch.hadAd ? 'yes' : 'no') + ')');
+    watch.t = 0;
     traceEnd('real video playing');
   }, true);
 
