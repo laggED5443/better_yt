@@ -61,6 +61,17 @@
     send({ type: 'log', level: 'error', msg: 'unhandled rejection: ' + fmt([e.reason]) });
   });
 
+  // In-page navigation: other scripts listen for 'byt-navigate' instead of each wrapping
+  // history.pushState/replaceState themselves. (Back/forward still fires 'popstate'.)
+  ['pushState', 'replaceState'].forEach(function (name) {
+    const orig = history[name];
+    history[name] = function () {
+      const r = orig.apply(this, arguments);
+      try { window.dispatchEvent(new Event('byt-navigate')); } catch (e) { /* ignore */ }
+      return r;
+    };
+  });
+
   // Theme: m.youtube follows prefers-color-scheme when its Appearance setting is "Use device theme",
   // but only at page load, and the server renders the theme stored in the PREF cookie (f6 flag
   // 0x40000000 = dark), which the page updates only after it loads. So a plain reload after a

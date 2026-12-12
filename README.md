@@ -57,7 +57,7 @@ The scripts load from `https://raw.githubusercontent.com/laggED5443/better_yt/ma
 4. Wait about 5 minutes (GitHub caches raw files), then force-quit and reopen the app. The overlay should show the new version.
 
 Where to look in `adblock.js`:
-- **Ads play before or during videos**: YouTube renamed or moved the ad fields. Add the new key names to `AD_KEYS`. The overlay logs `removed N ad entries` whenever pruning works. If you see `ad was playing -> skipped (layer 3)`, layer 2 missed the ad.
+- **Ads play before or during videos**: YouTube renamed or moved the ad fields. Add the new key names to `AD_KEYS`. The overlay logs `removed N ad entries` whenever pruning works. If you see `ad showing -> fast-forwarding (layer 3)`, layer 2 missed the ad.
 - **Ads show in the feed or search results**: add the new `...Renderer` name to `AD_RENDERERS`, and the matching `ytm-...` tag to the CSS list at the bottom.
 - **A "turn off your ad blocker" warning**: YouTube detected something. The usual cause is a new hook in the page. Search uBlock Origin's `quick-fixes` / `ubo-quick-fixes` filters for current YouTube workarounds.
 

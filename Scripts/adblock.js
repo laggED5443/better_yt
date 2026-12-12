@@ -222,7 +222,6 @@
   // --- Stuck-player watchdog: on /watch, if the main video started loading but has no data
   // after 6s (and no ad is showing), nudge the player; after 12s, reload the video in place.
   let watchLoad = null;
-  function mainPlayer() { return document.querySelector('#movie_player'); }
   document.addEventListener('loadstart', function (e) {
     const v = e.target;
     if (!(v instanceof HTMLVideoElement) || location.pathname !== '/watch') return;
@@ -234,7 +233,7 @@
     [6000, 12000].forEach(function (ms, i) {
       setTimeout(function () {
         if (watchLoad !== token || location.pathname !== '/watch' || v.readyState > 0) return;
-        const player = mainPlayer();
+        const player = document.querySelector('#movie_player');
         if (!player || player.classList.contains('ad-showing')) return;
         let state = '?';
         try { state = player.getPlayerState ? player.getPlayerState() : 'no api'; } catch (err) { state = 'err'; }
@@ -268,7 +267,7 @@
   const SKIP_BUTTONS = '.ytp-ad-skip-button, .ytp-ad-skip-button-modern, .ytp-skip-ad-button, .ytp-ad-skip-button-container button';
   const ad = {
     start: 0, video: null, savedMuted: false, savedRate: 1, savedDefaultRate: 1,
-    dur: 0, target: -1, seeks: 0, count: 0, endedAt: 0, reloadedVid: '', stallStage: 0, lastT: -1, movedAt: 0,
+    dur: 0, target: -1, seeks: 0, count: 0, reloadedVid: '', stallStage: 0, lastT: -1, movedAt: 0,
   };
   function fastForward(video) {
     const rates = [16, 8, 4, 2];
@@ -294,7 +293,6 @@
       } catch (e) { /* ignore */ }
     }
     ad.start = 0; ad.video = null; ad.dur = 0; ad.target = -1; ad.seeks = 0; ad.count = 0;
-    ad.endedAt = performance.now();
     // (v19-v21 tried playVideo()/seekTo()/reload after the ad to start the real video
     // sooner; none helped, the reload brought the ads back. The ~4s wait is YouTube's.)
   }
@@ -395,14 +393,6 @@
     }, true);
   });
   setInterval(queueAdTick, 100);  // fallback, and catches the ad-showing class appearing
-  // Log how long the real video took to start after the ad, to see where the wait is.
-  document.addEventListener('playing', function (e) {
-    if (!ad.endedAt || ad.start || !(e.target instanceof HTMLVideoElement)) return;
-    const p = e.target.closest('#movie_player');
-    if (!p || p.classList.contains('ad-showing')) return;
-    log('[ad] video playing ' + Math.round(performance.now() - ad.endedAt) + 'ms after ad ended');
-    ad.endedAt = 0;
-  }, true);
 
   // --- Watch-open timing: how long from opening a /watch page until the real video plays,
   // and whether ads were stripped from its player data or played (and were skipped).
@@ -412,14 +402,7 @@
     if (vid === watch.vid) return;  // e.g. replaceState adding &ra=m
     watch.vid = vid; watch.t = performance.now(); watch.stripped = false; watch.hadAd = false; watch.slowLogged = false;
   }
-  ['pushState', 'replaceState'].forEach(function (name) {
-    const orig = history[name];
-    history[name] = function () {
-      const r = orig.apply(this, arguments);
-      try { onNavigate(); } catch (e) { /* ignore */ }
-      return r;
-    };
-  });
+  window.addEventListener('byt-navigate', function () { try { onNavigate(); } catch (e) { /* ignore */ } });
   window.addEventListener('popstate', function () { try { onNavigate(); } catch (e) { /* ignore */ } });
   try { onNavigate(); } catch (e) { /* ignore */ }
   document.addEventListener('playing', function (e) {

@@ -106,12 +106,6 @@
     const cls = (typeof el.className === 'string' && el.className) ? '.' + el.className.trim().split(/\s+/).slice(0, 3).join('.') : '';
     return el.tagName.toLowerCase() + (el.id ? '#' + el.id : '') + cls;
   }
-  function rect(el) {
-    if (!el || !el.getBoundingClientRect) return '-';
-    const r = el.getBoundingClientRect();
-    return Math.round(r.left) + ',' + Math.round(r.top) + ' ' + Math.round(r.width) + 'x' + Math.round(r.height);
-  }
-
   function videoAspect(root) {
     const v = (root || document).querySelector('video') || document.querySelector('video');
     return (v && v.videoWidth && v.videoHeight) ? v.videoWidth / v.videoHeight : 16 / 9;
@@ -141,42 +135,6 @@
       savedViewport = null;
     }
   }
-
-  function diagnose(tag) {
-    try {
-      const vv = window.visualViewport;
-      const lines = [
-        tag,
-        'target=' + describe(fsEl) + ' rect=' + rect(fsEl) + ' requested=' + describe(reqEl),
-        'inner=' + innerWidth + 'x' + innerHeight + ' screen=' + screen.width + 'x' + screen.height +
-          ' vv=' + (vv ? Math.round(vv.width) + 'x' + Math.round(vv.height) + ' scale=' + vv.scale.toFixed(2) : '-') +
-          ' dpr=' + devicePixelRatio,
-      ];
-      const v = document.querySelector('video');
-      lines.push('video rect=' + rect(v) + ' inline="' + (v ? v.getAttribute('style') : '') + '"');
-      document.querySelectorAll(CONTROLS).forEach(function (c) {
-        lines.push('controls ' + describe(c) + ' rect=' + rect(c) + ' insideTarget=' + !!(fsEl && fsEl.contains(c)));
-      });
-      const top = document.elementFromPoint(innerWidth / 2, innerHeight / 2);
-      lines.push('center hit=' + describe(top) + ' insideTarget=' + !!(fsEl && top && fsEl.contains(top)));
-      const chain = [];
-      for (let a = fsEl && fsEl.parentElement; a && a !== document.documentElement && chain.length < 8; a = a.parentElement) chain.push(describe(a));
-      lines.push('ancestors=' + chain.join(' < '));
-      // What is on top of the important buttons? (finds things covering them)
-      document.querySelectorAll(BUTTONS).forEach(function (b) {
-        const r = b.getBoundingClientRect();
-        if (!r.width || !r.height) return;
-        const stack = document.elementsFromPoint(r.left + r.width / 2, r.top + r.height / 2).slice(0, 4).map(describe);
-        lines.push('button ' + describe(b) + ' label="' + (b.getAttribute('aria-label') || '') + '" rect=' + rect(b) +
-          ' onTop=' + stack.join(' > '));
-      });
-      log(lines.join('\n  '));
-    } catch (e) { log('diagnose failed', e); }
-  }
-
-  const BUTTONS = '.fullscreen-icon, button.ytp-fullscreen-button, button[aria-label*="ull screen"], ' +
-    'button[aria-label*="ettings"], .player-settings-icon, [aria-label*="ore videos"], ' +
-    '[role="slider"], ytm-progress-bar, [class*="progress-bar" i], [class*="ProgressBar"]';
 
   function callerStack() {
     return (new Error().stack || '').split('\n').slice(2, 6).map(function (s) { return s.trim().slice(0, 120); }).join(' | ');
@@ -257,7 +215,6 @@
     setTimeout(function () { window.scrollTo(0, savedScroll); }, 400);
   }
   window.__bytExitFullscreen = function () { exit('app (navigation)'); };
-  window.__bytDiagnose = function () { diagnose('manual'); };
 
   // ---- replace the Fullscreen API
   function getter(obj, prop, fn) {
@@ -343,6 +300,7 @@
     }
     return null;
   }
+  let sx = 0, sy = 0, st = 0, startPlayer = null, startTarget = null;  // current touch
   let suppressClickUntil = 0;
   document.addEventListener('touchend', function (e) {
     if (!fsEl || e.changedTouches.length !== 1) return;
@@ -364,7 +322,6 @@
   // Swipes that start on a sheet/menu/dialog (Playback Settings, quality list...) belong to it.
   const SHEETS = '.byt-fs-popup, [role="dialog"], [role="menu"], [role="listbox"], ' +
     '[class*="sheet" i], [class*="popup" i], [class*="menu" i], [class*="dialog" i], [class*="overlay-panel" i]';
-  let sx = 0, sy = 0, st = 0, startPlayer = null, startTarget = null;
   document.addEventListener('touchstart', function (e) {
     startPlayer = null;
     startTarget = null;
@@ -382,7 +339,7 @@
   // non-passive touchmove listener: such a listener makes every scroll and Shorts swipe in the
   // whole app wait for the page's JavaScript, which lags while YouTube loads a video.
   style.textContent += `
-    html.byt-watch:not(.byt-fs-active) :is(#player-container-id, ytm-player, .player-container) {
+    html.byt-watch:not(.byt-fs-active) :is(${CONTAINERS}) {
       touch-action: pan-x pinch-zoom !important; }
     /* Shorts: pulling down on the first short must not bounce the page into pull-to-refresh.
        overscroll-behavior stops the Shorts scroller handing the pull to the page, and on the
@@ -394,14 +351,7 @@
     root.classList.toggle('byt-watch', location.pathname === '/watch');
     root.classList.toggle('byt-shorts', location.pathname.indexOf('/shorts') === 0);
   }
-  ['pushState', 'replaceState'].forEach(function (name) {
-    const orig = history[name];
-    history[name] = function () {
-      const r = orig.apply(this, arguments);
-      try { updateWatchClass(); } catch (e) { /* ignore */ }
-      return r;
-    };
-  });
+  window.addEventListener('byt-navigate', updateWatchClass);
   window.addEventListener('popstate', updateWatchClass);
   updateWatchClass();
 
@@ -412,8 +362,8 @@
   // the moment the Short starts loading, cover the video with its own first frame
   // (frame0.jpg) and remove the cover only once a frame has actually been drawn.
   const COVER_ATTR = 'data-byt-cover';
-  let cover = null;  // { box, v, t0, token }
-  function coverOff(how) {
+  let cover = null;  // { box, v, id, token }
+  function coverOff() {
     if (!cover) return;
     const c = cover;
     cover = null;
@@ -422,22 +372,22 @@
   }
   function coverOn(v) {
     const m = /^\/shorts\/([\w-]{6,})/.exec(location.pathname);
-    if (!m) { coverOff('left Shorts'); return; }
+    if (!m) { coverOff(); return; }
     const box = v.closest('.html5-video-container') || v.parentElement;
     if (!box) return;
     if (cover && cover.v === v && cover.id === m[1]) return;  // second emptied/loadstart of the same load
-    if (cover) coverOff('replaced');
+    if (cover) coverOff();
     const token = {};
-    cover = { box: box, v: v, id: m[1], t0: performance.now(), token: token };
+    cover = { box: box, v: v, id: m[1], token: token };
     box.style.setProperty('--byt-cover', 'url("https://i.ytimg.com/vi/' + m[1] + '/frame0.jpg")');
     box.setAttribute(COVER_ATTR, '');
-    setTimeout(function () { if (cover && cover.token === token) coverOff('timeout'); }, 4000);
+    setTimeout(function () { if (cover && cover.token === token) coverOff(); }, 4000);
   }
   // A frame has been drawn: wait one more animation frame so it's on screen, then uncover.
-  function frameShown(how) {
+  function frameShown() {
     const c = cover;
     if (!c) return;
-    requestAnimationFrame(function () { if (cover === c) coverOff(how); });
+    requestAnimationFrame(function () { if (cover === c) coverOff(); });
   }
   style.textContent += `
     [${COVER_ATTR}]::after { content: ""; position: absolute; top: 0; left: 0; right: 0; bottom: 0;
@@ -454,21 +404,14 @@
     if (!cover || cover.v !== v) return;
     const c = cover;
     if (v.requestVideoFrameCallback) {
-      try { v.requestVideoFrameCallback(function () { if (cover === c) frameShown('frame drawn'); }); } catch (err) { /* ignore */ }
+      try { v.requestVideoFrameCallback(function () { if (cover === c) frameShown(); }); } catch (err) { /* ignore */ }
     }
     // Fallbacks: time moving means frames are being drawn; never cover a playing video long.
-    setTimeout(function () { if (cover === c) coverOff('1.5s after playing'); }, 1500);
+    setTimeout(function () { if (cover === c) coverOff(); }, 1500);
   }, true);
   document.addEventListener('timeupdate', function (e) {
-    if (cover && cover.v === e.target && e.target.currentTime > 0.05) frameShown('time moving');
+    if (cover && cover.v === e.target && e.target.currentTime > 0.05) frameShown();
   }, true);
-
-  // Portrait swipe down on the player: go back to the previous page. (m.youtube.com has no
-  // mini-player, so the video stops, like closing it.)
-  function goBack() {
-    log('swipe down on watch page -> back');
-    history.back();
-  }
 
   document.addEventListener('touchend', function (e) {
     const player = startPlayer;
@@ -498,7 +441,9 @@
       if (btn) btn.click();
       if (!fsEl) enter(player);
     } else if (dy > 0 && !fsEl && location.pathname === '/watch') {
-      goBack();
+      // Portrait swipe down: back to the previous page (m.youtube has no mini-player).
+      log('swipe down on watch page -> back');
+      history.back();
     } else if (dy < 0 && fsEl) {
       // YouTube may open its "More videos" panel on swipe up. v31: only remember that if the
       // panel actually shows up; before, every swipe up set the flag, and the next swipe down
@@ -694,14 +639,7 @@
     }
     wasHome = nowHome;
   });
-  ['pushState', 'replaceState'].forEach(function (name) {
-    const orig = history[name];
-    history[name] = function () {
-      const r = orig.apply(this, arguments);
-      try { wasHome = isHome(); } catch (e) { /* ignore */ }
-      return r;
-    };
-  });
+  window.addEventListener('byt-navigate', function () { wasHome = isHome(); });
 
   log('loaded');
 })();
