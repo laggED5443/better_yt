@@ -26,6 +26,8 @@
   let savedViewport = null;
   let fsPageKey = '';
   let relatedOpen = false; // user swiped up in fullscreen -> YouTube's "More videos" panel is open
+  let relatedCheck = null; // pending check after a swipe up in fullscreen
+  const SWIPE_MAX_MS = 1000; // a slower drag isn't a swipe (v31: was 700)
 
   // Hide YouTube's fullscreen like/dislike/share/save bar. It sits over the seek bar and the
   // exit button and swallows their taps. Found via the like button and climbed up to the
@@ -363,6 +365,8 @@
     const target = e.target;
     startTarget = target;
     startPlayer = target && target.closest ? (target.closest(CONTAINERS) || target.closest(PLAYER)) : null;
+    // The panel was closed some other way (e.g. a tap): forget it, or the next swipe down is eaten.
+    if (relatedOpen && fsEl) { try { if (!relatedPanelVisible()) relatedOpen = false; } catch (err) { /* ignore */ } }
     sx = e.touches[0].clientX; sy = e.touches[0].clientY; st = Date.now();
   }, { passive: true, capture: true });
 
@@ -404,11 +408,26 @@
   document.addEventListener('touchend', function (e) {
     const player = startPlayer;
     startPlayer = null;
-    if (!player || !e.changedTouches.length) return;
+    if (!e.changedTouches.length) return;
     const dx = e.changedTouches[0].clientX - sx;
     const dy = e.changedTouches[0].clientY - sy;
-    if (Date.now() - st > 700 || Math.abs(dy) < 60 || Math.abs(dy) < Math.abs(dx) * 1.5) return;
-    if (dy < 0 && !fsEl) {
+    const ms = Date.now() - st;
+    // v31: in fullscreen, log every downward drag we don't act on, so a swipe down that
+    // "didn't work" shows why. (Taps and small drags are left out.)
+    if (fsEl && dy >= 40) {
+      const why = !player ? 'started outside the player (on ' + describe(startTarget) + ')' :
+        ms > SWIPE_MAX_MS ? 'too slow (' + ms + 'ms)' :
+        dy < 60 ? 'too short (' + Math.round(dy) + 'px)' :
+        Math.abs(dy) < Math.abs(dx) * 1.5 ? 'too sideways (dx=' + Math.round(dx) + ' dy=' + Math.round(dy) + ')' : '';
+      if (why) log('swipe down ignored: ' + why);
+    }
+    if (!player) return;
+    if (ms > SWIPE_MAX_MS || Math.abs(dy) < 60 || Math.abs(dy) < Math.abs(dx) * 1.5) return;
+    if (dy < 0 && !fsEl && location.pathname.indexOf('/shorts') === 0) {
+      // v31: on Shorts a swipe up means "next short". Entering fake fullscreen here (which
+      // YouTube then exits right away) re-laid out the player and flashed it black.
+      return;
+    } else if (dy < 0 && !fsEl) {
       // Prefer YouTube's own button so its internal state stays in sync.
       const btn = document.querySelector('.fullscreen-icon, button.ytp-fullscreen-button, button[aria-label*="ull screen"]');
       if (btn) btn.click();
@@ -416,7 +435,18 @@
     } else if (dy > 0 && !fsEl && location.pathname === '/watch') {
       goBack();
     } else if (dy < 0 && fsEl) {
-      relatedOpen = true; // YouTube opens its "More videos" panel on swipe up
+      // YouTube may open its "More videos" panel on swipe up. v31: only remember that if the
+      // panel actually shows up; before, every swipe up set the flag, and the next swipe down
+      // was then swallowed as "closing More videos" even when no panel had opened.
+      const token = {};
+      relatedCheck = token;
+      [300, 800].forEach(function (wait) {
+        setTimeout(function () {
+          if (relatedCheck !== token || !fsEl || relatedOpen) return;
+          if (relatedPanelVisible()) { relatedOpen = true; log('swipe up opened More videos'); }
+          else if (wait === 800) log('swipe up in fullscreen: no More videos panel opened');
+        }, wait);
+      });
     } else if (dy > 0 && fsEl) {
       const sheet = startTarget && startTarget.closest ? startTarget.closest(SHEETS) : null;
       if (sheet) {

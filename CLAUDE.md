@@ -44,9 +44,9 @@ It is not for the App Store. Don't add App Store compliance work.
     - Forwards `screen.orientation.lock`.
     - Stretches the player *container* (`#player-container-id`), because m.youtube's controls are a sibling of `#movie_player`.
     - In fullscreen: hides the like/dislike/share/save bar and the "More videos" button (they blocked the seek bar and the exit button), lifts the controls 30px above the home-bar gesture zone, and handles exit-button taps itself (by position).
-    - Gestures:
-      - Swipe up on the player enters fullscreen.
-      - In fullscreen, swipe down exits, except when the swipe closes "More videos" or starts on a menu or sheet.
+    - Gestures (a swipe: under 1 s, at least 60 px, mostly vertical, starting on the player; in fullscreen, ignored swipe downs are logged with the reason):
+      - Swipe up on the player enters fullscreen (not on `/shorts`, where swipe up means next short; entering there made each new short flash black).
+      - In fullscreen, swipe down exits, except when the swipe closes "More videos" or starts on a menu or sheet. "More videos" counts as open only if the panel was actually seen after a swipe up.
       - On `/watch` in portrait, swipe down goes back (`history.back()`). m.youtube has no mini-player, so the video stops. CSS `touch-action: pan-x` on the player (class `html.byt-watch`) keeps the drag from triggering pull-to-refresh. Don't use a non-passive `touchmove` listener for this: it makes every scroll and Shorts swipe wait on the page's JS.
       - On `/shorts` (class `html.byt-shorts`), `overscroll-behavior-y: none` stops a pull on the first short from triggering pull-to-refresh.
     - `popstate` exits fullscreen only if the video or path changed; YouTube's menus push history entries too.
