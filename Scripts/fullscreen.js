@@ -406,30 +406,65 @@
   window.addEventListener('popstate', updateWatchClass);
   updateWatchClass();
 
-  // ---- Shorts black flash (v32). m.youtube plays every Short in the same <video>: on a swipe
-  // it empties it and loads the next one, and until the first frame is decoded the element
-  // paints black over the thumbnail (thumbnail -> black -> video). A poster of the Short's
-  // first frame fills that gap. Off Shorts, our poster is removed again.
-  let posterLogs = 0;
-  function setShortsPoster(e) {
-    const v = e.target;
-    if (!(v instanceof HTMLVideoElement)) return;
-    const m = /^\/shorts\/([\w-]{6,})/.exec(location.pathname);
-    const had = v.getAttribute('data-byt-poster');
-    if (!m) {
-      if (had) { v.removeAttribute('poster'); v.removeAttribute('data-byt-poster'); }
-      return;
-    }
-    if (had === m[1]) return;
-    v.setAttribute('poster', 'https://i.ytimg.com/vi/' + m[1] + '/frame0.jpg');
-    v.setAttribute('data-byt-poster', m[1]);
-    if (posterLogs < 3) { posterLogs++; log('[shorts] poster set for ' + m[1] + ' on ' + e.type); }
+  // ---- Shorts black flash (v33). m.youtube plays every Short in the same <video>. On a swipe
+  // it loads the next one and hides its thumbnail as soon as the video reports "playing", but
+  // iOS draws the first frame ~200ms later, so the player's black background shows in between
+  // (thumbnail -> black -> video). (v32's <video poster> wasn't drawn in that gap.) So: from
+  // the moment the Short starts loading, cover the video with its own first frame
+  // (frame0.jpg) and remove the cover only once a frame has actually been drawn.
+  const COVER_ATTR = 'data-byt-cover';
+  let cover = null;  // { box, v, t0, token }
+  let coverLogs = 0;
+  function coverOff(how) {
+    if (!cover) return;
+    const c = cover;
+    cover = null;
+    c.box.removeAttribute(COVER_ATTR);
+    c.box.style.removeProperty('--byt-cover');
+    if (coverLogs < 6) { coverLogs++; log('[shorts] cover off after ' + Math.round(performance.now() - c.t0) + 'ms (' + how + ')'); }
   }
+  function coverOn(v) {
+    const m = /^\/shorts\/([\w-]{6,})/.exec(location.pathname);
+    if (!m) { coverOff('left Shorts'); return; }
+    const box = v.closest('.html5-video-container') || v.parentElement;
+    if (!box) return;
+    if (cover && cover.v === v && cover.id === m[1]) return;  // second emptied/loadstart of the same load
+    if (cover) coverOff('replaced');
+    const token = {};
+    cover = { box: box, v: v, id: m[1], t0: performance.now(), token: token };
+    box.style.setProperty('--byt-cover', 'url("https://i.ytimg.com/vi/' + m[1] + '/frame0.jpg")');
+    box.setAttribute(COVER_ATTR, '');
+    setTimeout(function () { if (cover && cover.token === token) coverOff('timeout'); }, 4000);
+  }
+  // A frame has been drawn: wait one more animation frame so it's on screen, then uncover.
+  function frameShown(how) {
+    const c = cover;
+    if (!c) return;
+    requestAnimationFrame(function () { if (cover === c) coverOff(how); });
+  }
+  style.textContent += `
+    [${COVER_ATTR}]::after { content: ""; position: absolute; top: 0; left: 0; right: 0; bottom: 0;
+      background: var(--byt-cover) center / cover no-repeat; z-index: 1; pointer-events: none; }
+  `;
   ['emptied', 'loadstart'].forEach(function (type) {
     document.addEventListener(type, function (e) {
-      try { setShortsPoster(e); } catch (err) { log('[shorts] poster failed', err); }
+      if (!(e.target instanceof HTMLVideoElement)) return;
+      try { coverOn(e.target); } catch (err) { log('[shorts] cover failed', err); }
     }, true);
   });
+  document.addEventListener('playing', function (e) {
+    const v = e.target;
+    if (!cover || cover.v !== v) return;
+    const c = cover;
+    if (v.requestVideoFrameCallback) {
+      try { v.requestVideoFrameCallback(function () { if (cover === c) frameShown('frame drawn'); }); } catch (err) { /* ignore */ }
+    }
+    // Fallbacks: time moving means frames are being drawn; never cover a playing video long.
+    setTimeout(function () { if (cover === c) coverOff('1.5s after playing'); }, 1500);
+  }, true);
+  document.addEventListener('timeupdate', function (e) {
+    if (cover && cover.v === e.target && e.target.currentTime > 0.05) frameShown('time moving');
+  }, true);
 
   // Portrait swipe down on the player: go back to the previous page. (m.youtube.com has no
   // mini-player, so the video stops, like closing it.)
