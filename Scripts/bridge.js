@@ -175,47 +175,85 @@
   } catch (e) { window.__bytLog('[perf] setup failed', e); }
 
   // Theme: m.youtube follows prefers-color-scheme when its Appearance setting is "Use device theme",
-  // but it only reads it at page load. When the system theme changes, reload the page, waiting
-  // until no video is playing and we're not in fullscreen. The page attributes are logged so a
-  // live switch (no reload) can be tried later.
+  // but only at page load, and it renders from a remembered theme that it updates only after load.
+  // Its dark theme is the `darker-dark-theme` attribute on <html>, so keep that attribute in step
+  // with the system: on a theme switch (no reload needed) and whenever the page sets it itself
+  // (fixes a page that loads in the stale theme). If the page still doesn't match, fall back to a
+  // reload, waiting until no video is playing and we're not in fullscreen.
   try {
     const mq = window.matchMedia('(prefers-color-scheme: dark)');
-    const loadedDark = mq.matches;
+    const ATTR = 'darker-dark-theme';
     const attrs = function () {
       const h = document.documentElement;
-      return Array.prototype.map.call(h.attributes, function (a) { return a.name; }).join(' ');
+      return h ? Array.prototype.map.call(h.attributes, function (a) { return a.name; }).join(' ') : '';
     };
-    window.__bytLog('[theme] system prefers', loadedDark ? 'dark' : 'light');
+    window.__bytLog('[theme] system prefers', mq.matches ? 'dark' : 'light');
+
+    let fixes = 0;
+    const apply = function (reason) {
+      const h = document.documentElement;
+      if (!h || h.hasAttribute(ATTR) === mq.matches) return;
+      if (++fixes > 20) {
+        if (fixes === 21) window.__bytLog('[theme] page keeps changing the theme back, giving up on the attribute');
+        return;
+      }
+      if (mq.matches) h.setAttribute(ATTR, ''); else h.removeAttribute(ATTR);
+      window.__bytLog('[theme] set page to', mq.matches ? 'dark' : 'light', '(' + reason + ')');
+    };
+    const watch = function () {
+      const h = document.documentElement;
+      if (!h) return false;
+      apply('page load');
+      new MutationObserver(function () { apply('page set its own theme'); })
+        .observe(h, { attributes: true, attributeFilter: [ATTR] });
+      return true;
+    };
+    if (!watch()) document.addEventListener('DOMContentLoaded', watch);
+
     const busy = function () {
       if (document.documentElement.classList.contains('byt-fs-active')) return true;
       const v = document.querySelector('video');
       return !!(v && !v.paused && !v.ended);
     };
     let timer = 0;
-    const check = function () {
-      if (mq.matches === loadedDark) { clearInterval(timer); timer = 0; return; }
+    const reloadWhenIdle = function () {
+      const p = pageDark();
+      if (p && p.dark === mq.matches) { clearInterval(timer); timer = 0; return; }
       if (document.hidden || busy()) {
         if (!timer) {
           window.__bytLog('[theme] reload waits until the video stops');
-          timer = setInterval(check, 1000);
+          timer = setInterval(reloadWhenIdle, 1000);
         }
         return;
       }
       clearInterval(timer); timer = 0;
-      window.__bytLog('[theme] reloading for', mq.matches ? 'dark' : 'light', '| html attrs:', attrs());
+      window.__bytLog('[theme] still', p ? (p.dark ? 'dark' : 'light') : 'unknown', 'after switching, reloading | html attrs:', attrs());
       location.reload();
+    };
+    const switched = function (reason) {
+      fixes = 0;
+      apply(reason);
+      // give the restyle a moment, then make sure it took
+      setTimeout(function () {
+        try {
+          const p = pageDark();
+          if (p && p.dark === mq.matches) window.__bytLog('[theme] switched live to', p.dark ? 'dark' : 'light');
+          else reloadWhenIdle();
+        } catch (e) { window.__bytLog('[theme] switch check failed', e); }
+      }, 400);
     };
     mq.addEventListener('change', function (e) {
       window.__bytLog('[theme] system switched to', e.matches ? 'dark' : 'light');
-      check();
+      switched('system switched');
     });
     // Changing the theme from the Settings app backgrounds us; re-check on return.
-    document.addEventListener('visibilitychange', function () { if (!document.hidden) check(); });
+    document.addEventListener('visibilitychange', function () {
+      const h = document.documentElement;
+      if (!document.hidden && h && h.hasAttribute(ATTR) !== mq.matches) switched('back in foreground');
+    });
 
-    // YouTube seems to render the theme from a remembered value (cookie) that it only updates
-    // after the page loads, so a reload right after dark -> light still comes back dark. After
-    // each load, compare the page's actual background with the system theme and reload once
-    // more on a mismatch (at most once per 20 s, so it can't loop).
+    // Safety net: after each load, compare the page's actual background with the system theme and
+    // reload once on a mismatch (at most once per 20 s, so it can't loop).
     const parseDark = function (color) {
       const m = /rgba?\(([\d.]+)[,\s]+([\d.]+)[,\s]+([\d.]+)(?:[,\s/]+([\d.]+))?/.exec(color || '');
       if (!m || (m[4] !== undefined && parseFloat(m[4]) === 0)) return null; // transparent / unknown
