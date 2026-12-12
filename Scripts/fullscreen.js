@@ -239,7 +239,6 @@
     log('enter requested=' + describe(requested) + ' target=' + describe(target) + ' aspect=' + aspect.toFixed(2));
     watchBody(true);
     fire(reqEl);
-    setTimeout(function () { diagnose('after enter (1.5s)'); }, 1500);
   }
 
   function exit(reason) {
@@ -414,14 +413,12 @@
   // (frame0.jpg) and remove the cover only once a frame has actually been drawn.
   const COVER_ATTR = 'data-byt-cover';
   let cover = null;  // { box, v, t0, token }
-  let coverLogs = 0;
   function coverOff(how) {
     if (!cover) return;
     const c = cover;
     cover = null;
     c.box.removeAttribute(COVER_ATTR);
     c.box.style.removeProperty('--byt-cover');
-    if (coverLogs < 6) { coverLogs++; log('[shorts] cover off after ' + Math.round(performance.now() - c.t0) + 'ms (' + how + ')'); }
   }
   function coverOn(v) {
     const m = /^\/shorts\/([\w-]{6,})/.exec(location.pathname);

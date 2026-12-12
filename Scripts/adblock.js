@@ -92,8 +92,10 @@
     if (removed > before && removedNames.some(function (n) { return /^(adPlacements|playerAds|adSlots)@/.test(n); })) {
       watch.stripped = true;
     }
-    if (removed > before) log('removed', removed - before, 'ad entries from', where, 'in', ms + 'ms:', removedNames.slice(0, 6).join(', '));
-    else if (ms > 30) log('prune of', where, 'took', ms + 'ms (nothing removed)');
+    // adBreakHeartbeatParams alone comes with nearly every video; not worth a line each time.
+    const notable = removedNames.some(function (n) { return n.indexOf('adBreakHeartbeatParams@') !== 0; });
+    if (removed > before && notable) log('removed', removed - before, 'ad entries from', where, 'in', ms + 'ms:', removedNames.slice(0, 6).join(', '));
+    else if (removed === before && ms > 30) log('prune of', where, 'took', ms + 'ms (nothing removed)');
     return obj;
   }
 
