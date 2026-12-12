@@ -174,13 +174,43 @@
     }, 200);
   } catch (e) { window.__bytLog('[perf] setup failed', e); }
 
-  // Theme: m.youtube follows prefers-color-scheme when its Appearance setting is "Use device theme".
+  // Theme: m.youtube follows prefers-color-scheme when its Appearance setting is "Use device theme",
+  // but it only reads it at page load. When the system theme changes, reload the page, waiting
+  // until no video is playing and we're not in fullscreen. The page attributes are logged so a
+  // live switch (no reload) can be tried later.
   try {
     const mq = window.matchMedia('(prefers-color-scheme: dark)');
-    window.__bytLog('[theme] system prefers', mq.matches ? 'dark' : 'light');
+    const loadedDark = mq.matches;
+    const attrs = function () {
+      const h = document.documentElement;
+      return Array.prototype.map.call(h.attributes, function (a) { return a.name; }).join(' ');
+    };
+    window.__bytLog('[theme] system prefers', loadedDark ? 'dark' : 'light');
+    const busy = function () {
+      if (document.documentElement.classList.contains('byt-fs-active')) return true;
+      const v = document.querySelector('video');
+      return !!(v && !v.paused && !v.ended);
+    };
+    let timer = 0;
+    const check = function () {
+      if (mq.matches === loadedDark) { clearInterval(timer); timer = 0; return; }
+      if (document.hidden || busy()) {
+        if (!timer) {
+          window.__bytLog('[theme] reload waits until the video stops');
+          timer = setInterval(check, 1000);
+        }
+        return;
+      }
+      clearInterval(timer); timer = 0;
+      window.__bytLog('[theme] reloading for', mq.matches ? 'dark' : 'light', '| html attrs:', attrs());
+      location.reload();
+    };
     mq.addEventListener('change', function (e) {
       window.__bytLog('[theme] system switched to', e.matches ? 'dark' : 'light');
+      check();
     });
+    // Changing the theme from the Settings app backgrounds us; re-check on return.
+    document.addEventListener('visibilitychange', function () { if (!document.hidden) check(); });
   } catch (e) { window.__bytLog('[theme] check failed', e); }
 
   window.__bytLog('bridge loaded, scripts version', window.__BYT_VERSION, location.href);
