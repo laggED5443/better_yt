@@ -189,6 +189,64 @@
     };
     window.__bytLog('[theme] system prefers', mq.matches ? 'dark' : 'light');
 
+    // Diagnostics: toggling darker-dark-theme doesn't restyle the page, so find out what does.
+    // Logs element attributes, the theme-related cookie, and the CSS rules behind the colors.
+    const cut = function (x, n) { x = String(x); return x.length > n ? x.slice(0, n) + '…' : x; };
+    const elInfo = function (el) {
+      if (!el) return 'none';
+      return Array.prototype.map.call(el.attributes, function (a) {
+        return a.name + (a.value ? '=' + cut(a.value, 80) : '');
+      }).join(' ') + ' | bg ' + getComputedStyle(el).backgroundColor;
+    };
+    const themeDiag = function (why) {
+      try {
+        const log = function () {
+          const a = ['[theme-diag]'].concat(Array.prototype.slice.call(arguments));
+          window.__bytLog.apply(null, a);
+        };
+        log('---', why, '| system', mq.matches ? 'dark' : 'light');
+        log('html:', elInfo(document.documentElement));
+        log('body:', elInfo(document.body));
+        log('ytm-app:', elInfo(document.querySelector('ytm-app')));
+        const pref = document.cookie.split('; ').filter(function (c) { return /^PREF=/.test(c); });
+        log('PREF cookie:', pref.length ? pref[0] : 'none');
+        const meta = document.querySelector('meta[name="theme-color"]');
+        log('meta theme-color:', meta ? meta.getAttribute('content') : 'none');
+        const rootVars = getComputedStyle(document.documentElement);
+        log('--yt-spec-base-background:', rootVars.getPropertyValue('--yt-spec-base-background') || '(unset)',
+          '| --yt-spec-general-background-a:', rootVars.getPropertyValue('--yt-spec-general-background-a') || '(unset)');
+        // Walk the stylesheets for rules that mention dark or define the base background.
+        const darkSel = [];
+        const bgRules = [];
+        let blocked = 0;
+        let sheets = 0;
+        const walk = function (rules, media) {
+          for (let i = 0; i < rules.length; i++) {
+            const rule = rules[i];
+            if (rule.cssRules && !rule.selectorText) {
+              walk(rule.cssRules, rule.conditionText || rule.media && rule.media.mediaText || media);
+              continue;
+            }
+            const sel = rule.selectorText;
+            if (!sel || !rule.style) continue;
+            const where = media ? ' @' + cut(media, 60) : '';
+            if (/dark/i.test(sel) && darkSel.length < 15) darkSel.push(cut(sel, 120) + where);
+            const v = rule.style.getPropertyValue('--yt-spec-base-background');
+            if (v && bgRules.length < 8) bgRules.push(cut(sel, 120) + where + ' => ' + v.trim());
+          }
+        };
+        for (let i = 0; i < document.styleSheets.length; i++) {
+          const sh = document.styleSheets[i];
+          sheets++;
+          try { walk(sh.cssRules, ''); } catch (e) { blocked++; }
+        }
+        log('stylesheets:', sheets, '| unreadable:', blocked);
+        log('rules defining --yt-spec-base-background:', bgRules.length ? bgRules.join('  ||  ') : 'none found');
+        log('selectors mentioning dark:', darkSel.length ? darkSel.join('  ||  ') : 'none found');
+      } catch (e) { window.__bytLog('[theme-diag] failed', e); }
+    };
+    window.__bytThemeDiag = themeDiag;
+
     let fixes = 0;
     const apply = function (reason) {
       const h = document.documentElement;
@@ -228,6 +286,7 @@
       }
       clearInterval(timer); timer = 0;
       window.__bytLog('[theme] still', p ? (p.dark ? 'dark' : 'light') : 'unknown', 'after switching, reloading | html attrs:', attrs());
+      themeDiag('before reload after switch');
       location.reload();
     };
     const switched = function (reason) {
@@ -280,7 +339,7 @@
           const p = pageDark();
           const want = mq.matches;
           if (!p) { window.__bytLog('[theme] page theme unknown | html attrs:', attrs()); return; }
-          if (p.dark === want) return;
+          if (p.dark === want) { themeDiag('page loaded in the right theme'); return; }
           const KEY = 'bytThemeFixAt';
           const last = parseInt(sessionStorage.getItem(KEY) || '0', 10);
           if (Date.now() - last < 20000 || document.documentElement.classList.contains('byt-fs-active')) {
@@ -290,6 +349,7 @@
           sessionStorage.setItem(KEY, String(Date.now()));
           window.__bytLog('[theme] page came up', p.dark ? 'dark' : 'light', '(' + p.from + '), system is',
             want ? 'dark' : 'light', '- reloading once more | html attrs:', attrs());
+          themeDiag('page came up in the wrong theme');
           location.reload();
         } catch (e) { window.__bytLog('[theme] page check failed', e); }
       }, 1500);
