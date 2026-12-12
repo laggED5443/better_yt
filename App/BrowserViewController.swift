@@ -10,6 +10,12 @@ final class BrowserViewController: UIViewController {
     // Looking like Safari keeps Google sign-in from rejecting the embedded web view.
     static let userAgent = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_6 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Mobile/15E148 Safari/604.1"
 
+    /// Matches m.youtube's page background (#0f0f0f in dark theme, white in light), so the
+    /// status-bar strip and overscroll areas blend with the page. Follows the system theme.
+    static let chromeColor = UIColor { traits in
+        traits.userInterfaceStyle == .dark ? UIColor(red: 15/255, green: 15/255, blue: 15/255, alpha: 1) : .white
+    }
+
     private var webView: WKWebView!
     private let loader = ScriptLoader()
     private let refresh = UIRefreshControl()
@@ -32,7 +38,7 @@ final class BrowserViewController: UIViewController {
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        view.backgroundColor = .black
+        view.backgroundColor = Self.chromeColor
 
         let config = WKWebViewConfiguration()
         config.allowsInlineMediaPlayback = true
@@ -46,8 +52,8 @@ final class BrowserViewController: UIViewController {
         webView.uiDelegate = self
         webView.allowsBackForwardNavigationGestures = true
         webView.isOpaque = false
-        webView.backgroundColor = .black
-        webView.scrollView.backgroundColor = .black
+        webView.backgroundColor = Self.chromeColor
+        webView.scrollView.backgroundColor = Self.chromeColor
         webView.scrollView.contentInsetAdjustmentBehavior = .never
         webView.isInspectable = true
         webView.translatesAutoresizingMaskIntoConstraints = false
@@ -68,7 +74,7 @@ final class BrowserViewController: UIViewController {
         ]
         NSLayoutConstraint.activate(normalConstraints)
 
-        refresh.tintColor = .white
+        refresh.tintColor = .secondaryLabel
         refresh.addTarget(self, action: #selector(pullToRefresh), for: .valueChanged)
         webView.scrollView.refreshControl = refresh
 
@@ -152,6 +158,7 @@ final class BrowserViewController: UIViewController {
         NSLayoutConstraint.activate(on ? fullscreenConstraints : normalConstraints)
         webView.scrollView.refreshControl = on ? nil : refresh
         webView.allowsBackForwardNavigationGestures = !on
+        view.backgroundColor = on ? .black : Self.chromeColor
 
         setNeedsStatusBarAppearanceUpdate()
         setNeedsUpdateOfHomeIndicatorAutoHidden()
@@ -183,7 +190,7 @@ final class BrowserViewController: UIViewController {
     override var prefersStatusBarHidden: Bool { isFullscreen }
     override var prefersHomeIndicatorAutoHidden: Bool { isFullscreen }
     override var preferredScreenEdgesDeferringSystemGestures: UIRectEdge { isFullscreen ? .all : [] }
-    override var preferredStatusBarStyle: UIStatusBarStyle { .lightContent }
+    override var preferredStatusBarStyle: UIStatusBarStyle { .default } // dark text in light mode, light in dark
 
     // MARK: - Actions
 

@@ -20,6 +20,7 @@ It is not for the App Store. Don't add App Store compliance work.
   - persistent data store
   - navigation policy (YouTube/Google hosts stay in the app, everything else goes to Safari, `youtube://` app links are blocked)
   - fullscreen and orientation (`requestGeometryUpdate` + `supportedInterfaceOrientations`), status bar and home indicator hiding
+  - light/dark theme: native chrome (`chromeColor`: #0f0f0f dark, white light) and the status bar style follow the system; the page follows it through `prefers-color-scheme`. Fullscreen is always black.
   - pull-to-refresh, three-finger tap for the debug overlay
   - the `byt` script message handler
 - `App/ScriptLoader.swift`: loads the scripts from `raw.githubusercontent.com/laggED5443/better_yt/main/Scripts/`, falling back to the cached copy (Application Support), then the bundled copy. There is a "use bundled" toggle in UserDefaults.

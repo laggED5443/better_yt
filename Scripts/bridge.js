@@ -174,5 +174,14 @@
     }, 200);
   } catch (e) { window.__bytLog('[perf] setup failed', e); }
 
+  // Theme: m.youtube follows prefers-color-scheme when its Appearance setting is "Use device theme".
+  try {
+    const mq = window.matchMedia('(prefers-color-scheme: dark)');
+    window.__bytLog('[theme] system prefers', mq.matches ? 'dark' : 'light');
+    mq.addEventListener('change', function (e) {
+      window.__bytLog('[theme] system switched to', e.matches ? 'dark' : 'light');
+    });
+  } catch (e) { window.__bytLog('[theme] check failed', e); }
+
   window.__bytLog('bridge loaded, scripts version', window.__BYT_VERSION, location.href);
 })();
