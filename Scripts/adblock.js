@@ -131,7 +131,7 @@
   // network level, which makes the request fail. The player seems to wait several seconds
   // (or forever) after an ad when its ad pings fail, so answer them here with an empty
   // "204 No Content" before they reach the blocker, and log every one so we can see them.
-  const AD_URL = /doubleclick\.net|googlesyndication\.com|googleadservices\.com|youtube\.com\/(pagead\/|api\/stats\/ads|ptracking|get_midroll_)/;
+  const AD_URL = /doubleclick\.net|googlesyndication\.com|googleadservices\.com|youtube\.com\/(pagead\/|api\/stats\/ads|ptracking|get_midroll_|ytcs\/)/;
   const adNetCounts = {};
   function shortUrl(url) {
     let key = String(url);
@@ -306,7 +306,7 @@
   const SKIP_BUTTONS = '.ytp-ad-skip-button, .ytp-ad-skip-button-modern, .ytp-skip-ad-button, .ytp-ad-skip-button-container button';
   const ad = {
     start: 0, video: null, savedMuted: false, savedRate: 1, savedDefaultRate: 1,
-    dur: 0, target: -1, seeks: 0, count: 0, endedAt: 0, reloadedVid: '',
+    dur: 0, target: -1, seeks: 0, count: 0, endedAt: 0, reloadedVid: '', stallStage: 0, lastT: -1, movedAt: 0,
   };
   function fastForward(video) {
     const rates = [16, 8, 4, 2];
@@ -333,19 +333,22 @@
     }
     ad.start = 0; ad.video = null; ad.dur = 0; ad.target = -1; ad.seeks = 0; ad.count = 0;
     const endedAt = ad.endedAt = performance.now();
-    // If the real video is still "unstarted"/"cued" 1.5s after the ad, nudge it. (The
-    // general watchdog would only do this at 6s.)
-    setTimeout(function () {
-      if (ad.endedAt !== endedAt || ad.start) return;
-      const player = document.querySelector('#movie_player');
-      if (!player || player.classList.contains('ad-showing') || !player.getPlayerState) return;
-      let state;
-      try { state = player.getPlayerState(); } catch (e) { return; }
-      if (state === -1 || state === 5) {
-        log('[ad] video not started 1.5s after ad (playerState=' + state + '), calling playVideo()');
-        try { player.playVideo(); } catch (e) { log('[ad] playVideo failed', e); }
-      }
-    }, 1500);
+    // If the real video is still "unstarted"/"cued" after the ad, nudge it. v19 traces showed
+    // the player fetches nothing for the real video until playVideo() (sent at 1.5s then),
+    // so v20 sends it at 0.3s too.
+    [300, 1500].forEach(function (ms) {
+      setTimeout(function () {
+        if (ad.endedAt !== endedAt || ad.start) return;
+        const player = document.querySelector('#movie_player');
+        if (!player || player.classList.contains('ad-showing') || !player.getPlayerState) return;
+        let state;
+        try { state = player.getPlayerState(); } catch (e) { return; }
+        if (state === -1 || state === 5) {
+          log('[ad] video not started ' + ms + 'ms after ad (playerState=' + state + '), calling playVideo()');
+          try { player.playVideo(); } catch (e) { log('[ad] playVideo failed', e); }
+        }
+      }, ms);
+    });
     // v19 experiment: still stuck at 3.5s -> reload the video in place (once per video).
     // playVideo() alone didn't help in v18 logs, and the watchdog's reload is only at 12s.
     setTimeout(function () {
@@ -388,8 +391,39 @@
     // A new ad (next one in a row) has a different duration: start its steps over.
     const d = video.duration;
     if (isFinite(d) && d > 0 && !(Math.abs(d - ad.dur) < 1)) {
-      ad.dur = d; ad.target = -1; ad.count++;
+      ad.dur = d; ad.target = -1; ad.count++; ad.stallStage = 0; ad.lastT = -1;
       log('[ad] #' + ad.count + ' is ' + Math.round(d) + 's');
+    }
+    // Frozen ad (v20): in v19 an ad sat at t=19.0 of 20s for 30s, "playing" but not moving,
+    // so it never ended. If time hasn't moved for 1.5s: jump over a gap in the buffered data,
+    // or (near the end) to the very end. Still frozen at 4s: reload the video in place.
+    const now = performance.now();
+    if (video.seeking || video.currentTime !== ad.lastT) { ad.lastT = video.currentTime; ad.movedAt = now; }
+    else if (!video.paused && isFinite(d) && now - ad.movedAt > 1500) {
+      const t = video.currentTime;
+      if (ad.stallStage === 0) {
+        ad.stallStage = 1;
+        let next = -1;
+        try {
+          for (let i = 0; i < video.buffered.length; i++) {
+            if (video.buffered.start(i) > t + 0.01) { next = video.buffered.start(i) + 0.05; break; }
+          }
+        } catch (e) { /* ignore */ }
+        if (next >= 0) { log('[ad] frozen at ' + t.toFixed(1) + 's, jumping gap to ' + next.toFixed(1) + 's'); video.currentTime = next; }
+        else if (d - t < 2.5) { log('[ad] frozen at ' + t.toFixed(1) + 's of ' + Math.round(d) + 's, seeking to the end'); video.currentTime = d; }
+        else { log('[ad] frozen at ' + t.toFixed(1) + 's of ' + Math.round(d) + 's, seeking 1s ahead'); video.currentTime = t + 1; }
+        ad.movedAt = now;
+      } else if (ad.stallStage === 1 && now - ad.movedAt > 2500) {
+        ad.stallStage = 2;
+        const vid = new URLSearchParams(location.search).get('v');
+        if (location.pathname === '/watch' && vid && player.loadVideoById && ad.reloadedVid !== vid) {
+          ad.reloadedVid = vid;
+          log('[ad] still frozen at ' + t.toFixed(1) + 's, reloading video ' + vid);
+          try { player.loadVideoById(vid); } catch (e) { log('[ad] loadVideoById failed', e); }
+        } else {
+          log('[ad] still frozen at ' + t.toFixed(1) + 's, no reload (already tried or not /watch)');
+        }
+      }
     }
     // Long ads: step through 25% / 50% / 75% / last second. Each step waits until the
     // previous one has actually played a little (so the player sees every progress
@@ -426,6 +460,13 @@
     }, true);
   });
   setInterval(queueAdTick, 100);  // fallback, and catches the ad-showing class appearing
+  function bufText(v) {
+    const parts = [];
+    try {
+      for (let i = 0; i < v.buffered.length; i++) parts.push(v.buffered.start(i).toFixed(1) + '-' + v.buffered.end(i).toFixed(1));
+    } catch (e) { /* ignore */ }
+    return parts.join(',') || 'none';
+  }
   setInterval(function () {
     if (!tracing()) return;
     const p = document.querySelector('#movie_player');
@@ -434,7 +475,7 @@
     try { state = p && p.getPlayerState ? p.getPlayerState() : 'none'; } catch (e) { state = 'err'; }
     trace('state=' + state + (p && p.classList.contains('ad-showing') ? ' AD' : '') +
       (v ? ' ready=' + v.readyState + ' net=' + v.networkState + ' t=' + v.currentTime.toFixed(1) +
-        ' dur=' + (isFinite(v.duration) ? Math.round(v.duration) : '-') : ' no video'));
+        ' dur=' + (isFinite(v.duration) ? Math.round(v.duration) : '-') + ' buf=' + bufText(v) : ' no video'));
   }, 1000);
   // Log how long the real video took to start after the ad, to see where the wait is.
   document.addEventListener('playing', function (e) {
