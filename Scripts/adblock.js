@@ -228,63 +228,130 @@
     if (watchLoad && e.target instanceof HTMLVideoElement && e.target.closest('#movie_player')) watchLoad = null;
   }, true);
 
-  // --- Layer 3: if an ad plays anyway, mute it and fast-forward it at 16x (and press Skip).
+  // --- Layer 3: if an ad plays anyway, mute it, fast-forward it at 16x and press Skip.
   // Jumping straight to the end skipped the progress events the player expects and left
   // the real video stuck "unstarted" after some ads; playing it fast lets it finish normally.
   // Long ads are also stepped through their quarter marks (see below).
+  //
+  // v18: event-driven. The video's own events (playing, timeupdate, seeked, ratechange...)
+  // run the handler right away, so each step follows as soon as the previous seek has
+  // played, instead of waiting for a 250ms timer. A timer still runs as a fallback, and
+  // the ad is hidden behind a black "Skipping ad" cover (CSS below).
   const SKIP_BUTTONS = '.ytp-ad-skip-button, .ytp-ad-skip-button-modern, .ytp-skip-ad-button, .ytp-ad-skip-button-container button';
-  let adStart = 0, adVideo = null, savedMuted = false, savedRate = 1;
+  const ad = {
+    start: 0, video: null, savedMuted: false, savedRate: 1, savedDefaultRate: 1,
+    dur: 0, target: -1, seeks: 0, count: 0, endedAt: 0,
+  };
   function fastForward(video) {
     const rates = [16, 8, 4, 2];
     for (let i = 0; i < rates.length; i++) {
-      try { video.playbackRate = rates[i]; if (video.playbackRate === rates[i]) return rates[i]; } catch (e) { /* try lower */ }
+      try { video.playbackRate = rates[i]; if (video.playbackRate === rates[i]) break; } catch (e) { /* try lower */ }
     }
+    // defaultPlaybackRate survives the next ad in a row loading into the same element.
+    try { video.defaultPlaybackRate = video.playbackRate; } catch (e) { /* ignore */ }
     return video.playbackRate;
   }
-  setInterval(function () {
-    const player = document.querySelector('#movie_player.ad-showing, .html5-video-player.ad-showing');
-    if (!player) {
-      if (adStart) {
-        log('ad gone after', Math.round(performance.now() - adStart) + 'ms');
-        adStart = 0;
-        if (adVideo) {
-          try { adVideo.playbackRate = savedRate; adVideo.muted = savedMuted; } catch (e) { /* ignore */ }
-        }
-        adVideo = null;
-      }
-      return;
+  function adPlayer() {
+    return document.querySelector('#movie_player.ad-showing, .html5-video-player.ad-showing');
+  }
+
+  function adGone() {
+    log('ad gone after ' + Math.round(performance.now() - ad.start) + 'ms (' + ad.count + ' ad(s), ' + ad.seeks + ' seeks)');
+    const v = ad.video;
+    if (v) {
+      try {
+        v.defaultPlaybackRate = ad.savedDefaultRate;
+        v.playbackRate = ad.savedRate;
+        v.muted = ad.savedMuted;
+      } catch (e) { /* ignore */ }
     }
+    ad.start = 0; ad.video = null; ad.dur = 0; ad.target = -1; ad.seeks = 0; ad.count = 0;
+    const endedAt = ad.endedAt = performance.now();
+    // If the real video is still "unstarted"/"cued" 1.5s after the ad, nudge it. (The
+    // general watchdog would only do this at 6s.)
+    setTimeout(function () {
+      if (ad.endedAt !== endedAt || ad.start) return;
+      const player = document.querySelector('#movie_player');
+      if (!player || player.classList.contains('ad-showing') || !player.getPlayerState) return;
+      let state;
+      try { state = player.getPlayerState(); } catch (e) { return; }
+      if (state === -1 || state === 5) {
+        log('[ad] video not started 1.5s after ad (playerState=' + state + '), calling playVideo()');
+        try { player.playVideo(); } catch (e) { log('[ad] playVideo failed', e); }
+      }
+    }, 1500);
+  }
+
+  function adTick() {
+    const player = adPlayer();
+    if (!player) { if (ad.start) adGone(); return; }
     const video = player.querySelector('video');
     if (!video) return;
-    if (!adStart) {
-      adStart = performance.now();
-      adVideo = video;
-      savedMuted = video.muted;
-      savedRate = video.playbackRate > 2 ? 1 : (video.playbackRate || 1);
+    if (!ad.start) {
+      ad.start = performance.now();
+      ad.video = video;
+      ad.savedMuted = video.muted;
+      ad.savedRate = video.playbackRate > 2 ? 1 : (video.playbackRate || 1);
+      ad.savedDefaultRate = video.defaultPlaybackRate > 2 ? 1 : (video.defaultPlaybackRate || 1);
       log('ad showing -> fast-forwarding (layer 3)');
     }
     if (!video.muted) video.muted = true;
     if (video.playbackRate < 2) {
       const r = fastForward(video);
-      if (performance.now() - adStart < 400) log('ad playback rate set to ' + r);
+      if (performance.now() - ad.start < 400) log('ad playback rate set to ' + r);
     }
-    if (video.paused) { try { video.play(); } catch (e) { /* ignore */ } }
-    // Long ads: once it's really playing, step through 25% / 50% / 75% / last second, one
-    // step per tick, so the player still sees every progress milestone (a single jump to
-    // the end skipped them and could leave the real video stuck).
+    if (video.paused && !video.ended) {
+      try { const p = video.play(); if (p && p.catch) p.catch(function () {}); } catch (e) { /* ignore */ }
+    }
+    // A new ad (next one in a row) has a different duration: start its steps over.
     const d = video.duration;
-    if (isFinite(d) && d > 3 && video.currentTime > 0.3 && !video.seeking) {
+    if (isFinite(d) && d > 0 && !(Math.abs(d - ad.dur) < 1)) {
+      ad.dur = d; ad.target = -1; ad.count++;
+      log('[ad] #' + ad.count + ' is ' + Math.round(d) + 's');
+    }
+    // Long ads: step through 25% / 50% / 75% / last second. Each step waits until the
+    // previous one has actually played a little (so the player sees every progress
+    // milestone; a single jump to the end could leave the real video stuck), but no longer.
+    if (isFinite(d) && d > 3 && d < 900 && !video.seeking && video.readyState >= 2 &&
+        video.currentTime > Math.max(ad.target, 0) + 0.1) {
       const marks = [0.25, 0.5, 0.75].map(function (f) { return d * f + 0.2; }).concat([d - 1]);
       for (let i = 0; i < marks.length; i++) {
         if (video.currentTime < marks[i] - 0.3) {
+          ad.target = marks[i];
+          ad.seeks++;
           video.currentTime = marks[i];
-          if (i === 0) log('stepping through a ' + Math.round(d) + 's ad');
           break;
         }
       }
     }
     document.querySelectorAll(SKIP_BUTTONS).forEach(function (b) { b.click(); });
-  }, 250);
+  }
+
+  // Run adTick soon after any video event, at most once per event-loop turn.
+  let adTickQueued = false;
+  function queueAdTick() {
+    if (adTickQueued) return;
+    adTickQueued = true;
+    setTimeout(function () {
+      adTickQueued = false;
+      try { adTick(); } catch (e) { log('ad tick error', e); }
+    }, 0);
+  }
+  ['loadstart', 'loadedmetadata', 'durationchange', 'canplay', 'playing', 'timeupdate',
+   'seeked', 'ratechange', 'pause', 'ended'].forEach(function (type) {
+    document.addEventListener(type, function (e) {
+      if (e.target instanceof HTMLVideoElement) queueAdTick();
+    }, true);
+  });
+  setInterval(queueAdTick, 100);  // fallback, and catches the ad-showing class appearing
+  // Log how long the real video took to start after the ad, to see where the wait is.
+  document.addEventListener('playing', function (e) {
+    if (!ad.endedAt || ad.start || !(e.target instanceof HTMLVideoElement)) return;
+    const p = e.target.closest('#movie_player');
+    if (!p || p.classList.contains('ad-showing')) return;
+    log('[ad] video playing ' + Math.round(performance.now() - ad.endedAt) + 'ms after ad ended');
+    ad.endedAt = 0;
+  }, true);
 
   // --- Cosmetic: hide leftover ad containers
   const css = [
@@ -293,7 +360,13 @@
     'ytm-mealbar-promo-renderer', 'ytm-in-feed-ad-layout-renderer', 'ytm-display-ad-renderer',
     'ytm-rich-item-renderer:has(ytm-ad-slot-renderer)', 'ytm-item-section-renderer:has(ytm-ad-slot-renderer)',
     '.ytp-ad-overlay-container', '.ytp-ad-overlay-slot', '#player-ads',
-  ].join(',\n') + ' { display: none !important; }';
+  ].join(',\n') + ' { display: none !important; }' +
+    // Cover a playing ad while layer 3 fast-forwards it. Pointer-events off so the
+    // player still works underneath.
+    '\n#movie_player.ad-showing::after { content: "Skipping ad\u2026"; position: absolute;' +
+    ' top: 0; left: 0; right: 0; bottom: 0; z-index: 2147483000; background: #000;' +
+    ' color: #aaa; font: 14px -apple-system, sans-serif; display: flex;' +
+    ' align-items: center; justify-content: center; pointer-events: none; }';
   const style = document.createElement('style');
   style.textContent = css;
   (document.head || document.documentElement).appendChild(style);
