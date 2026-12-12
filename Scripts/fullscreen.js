@@ -428,6 +428,54 @@
     if (c && e.target.currentTime > 0.05) frameShown(c, 'time moving');
   }, true);
 
+  // Temporary (v39): how bright is each frame actually drawn in the first second of a Short?
+  // The flash repeats on some Shorts more than others; if their first decoded frames are black,
+  // this shows it (e.g. "brightness 2,3,2,88,90"). 0 = black, 255 = white. YouTube feeds the
+  // video from a blob: URL, so reading its pixels from a canvas is allowed.
+  const probe = document.createElement('canvas');
+  probe.width = probe.height = 8;
+  let probeCtx = null, probeBlocked = false;
+  function brightness(v) {
+    if (probeBlocked) return -1;
+    try {
+      if (!probeCtx) probeCtx = probe.getContext('2d', { willReadFrequently: true });
+      probeCtx.drawImage(v, 0, 0, 8, 8);
+      const d = probeCtx.getImageData(0, 0, 8, 8).data;
+      let sum = 0;
+      for (let i = 0; i < d.length; i += 4) sum += 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
+      return Math.round(sum / 64);
+    } catch (e) {
+      probeBlocked = true;
+      log('[shorts] frame probe blocked: ' + (e && e.name));
+      return -1;
+    }
+  }
+  const probing = new WeakSet();
+  document.addEventListener('playing', function (e) {
+    const v = e.target;
+    const m = /^\/shorts\/([\w-]{6,})/.exec(location.pathname);
+    if (!m || !(v instanceof HTMLVideoElement) || !v.requestVideoFrameCallback || probing.has(v) || probeBlocked) return;
+    probing.add(v);
+    const id = m[1], t0 = performance.now(), vals = [];
+    let finished = false;
+    const done = function () {
+      if (finished) return;
+      finished = true;
+      probing.delete(v);
+      if (vals.length) log('[shorts] ' + id + ' ' + v.videoWidth + 'x' + v.videoHeight + ' first frames brightness: ' + vals.join(','));
+    };
+    const onFrame = function () {
+      if (finished) return;
+      const b = brightness(v);
+      if (b < 0) { finished = true; probing.delete(v); return; }
+      vals.push(b);
+      if (vals.length >= 15 || performance.now() - t0 > 1000) done();
+      else v.requestVideoFrameCallback(onFrame);
+    };
+    setTimeout(done, 1500);  // paused or stalled: don't block probing this <video> for good
+    try { v.requestVideoFrameCallback(onFrame); } catch (err) { done(); }
+  }, true);
+
   document.addEventListener('touchend', function (e) {
     const player = startPlayer;
     startPlayer = null;
