@@ -692,6 +692,113 @@
   log('loaded');
 })();
 
+// ---- Shorts start timing (diagnostic). For each Short you swipe to, logs one line saying
+// where the wait went: when its player data was fetched (before the swipe means YouTube
+// preloaded it), when its <video> started loading, how many video-data requests went out,
+// and when it started playing. Used to decide what is worth preloading.
+(function () {
+  'use strict';
+  if (window.__bytShortsTiming) return;
+  window.__bytShortsTiming = true;
+  const log = function () {
+    const args = ['[shorts]'].concat(Array.prototype.slice.call(arguments));
+    (window.__bytLog || console.log).apply(null, args);
+  };
+  const now = function () { return performance.now(); };
+  const shortId = function () {
+    const m = /^\/shorts\/([\w-]{6,})/.exec(location.pathname);
+    return m ? m[1] : null;
+  };
+
+  const playerData = {};  // videoId -> { start, end }
+  const media = [];       // start times of video-data requests (last 200)
+  let visit = null;       // { id, t, logged }
+
+  function noteMedia() { media.push(now()); if (media.length > 200) media.shift(); }
+  function notePlayer(start, text) {
+    const m = /"videoDetails"\s*:\s*\{\s*"videoId"\s*:\s*"([\w-]+)"/.exec(text || '');
+    if (m && !playerData[m[1]]) playerData[m[1]] = { start: start, end: now() };
+  }
+  const isPlayer = function (u) { return u.indexOf('/youtubei/v1/player') >= 0; };
+  const isMedia = function (u) { return u.indexOf('googlevideo.com') >= 0 || u.indexOf('/videoplayback') >= 0; };
+
+  const origFetch = window.fetch;
+  window.fetch = function (input) {
+    const p = origFetch.apply(window, arguments);
+    try {
+      const url = typeof input === 'string' ? input : (input && input.url) || String(input || '');
+      if (isMedia(url)) noteMedia();
+      else if (isPlayer(url)) {
+        const t = now();
+        p.then(function (res) {
+          res.clone().text().then(function (text) { notePlayer(t, text); }).catch(function () { /* ignore */ });
+        }).catch(function () { /* ignore */ });
+      }
+    } catch (e) { /* ignore */ }
+    return p;
+  };
+  const origOpen = XMLHttpRequest.prototype.open;
+  const origSend = XMLHttpRequest.prototype.send;
+  XMLHttpRequest.prototype.open = function (method, url) {
+    try { this.__bytUrl = String(url); } catch (e) { /* ignore */ }
+    return origOpen.apply(this, arguments);
+  };
+  XMLHttpRequest.prototype.send = function () {
+    try {
+      const url = this.__bytUrl || '';
+      if (isMedia(url)) noteMedia();
+      else if (isPlayer(url)) {
+        const t = now();
+        const xhr = this;
+        xhr.addEventListener('loadend', function () {
+          try { if (!xhr.responseType || xhr.responseType === 'text') notePlayer(t, xhr.responseText); } catch (e) { /* ignore */ }
+        });
+      }
+    } catch (e) { /* ignore */ }
+    return origSend.apply(this, arguments);
+  };
+
+  function onNavigate() {
+    const id = shortId();
+    if (!id) { visit = null; return; }
+    if (visit && visit.id === id) return;
+    visit = { id: id, t: now(), logged: false };
+  }
+  window.addEventListener('byt-navigate', onNavigate);
+  window.addEventListener('popstate', onNavigate);
+  onNavigate();
+
+  const loadStart = new WeakMap();  // video -> time of its last loadstart
+  document.addEventListener('loadstart', function (e) {
+    if (e.target instanceof HTMLVideoElement) loadStart.set(e.target, now());
+  }, true);
+
+  const rel = function (t) {
+    const d = Math.round(t - visit.t);
+    return (d >= 0 ? '+' : '') + d + 'ms';
+  };
+  document.addEventListener('playing', function (e) {
+    try {
+      if (!visit || visit.logged || !(e.target instanceof HTMLVideoElement)) return;
+      if (shortId() !== visit.id) return;
+      visit.logged = true;
+      const t = now();
+      const pd = playerData[visit.id];
+      const ls = loadStart.get(e.target);
+      let before = 0, after = 0;
+      for (let i = 0; i < media.length; i++) {
+        if (media[i] < visit.t) { if (media[i] > visit.t - 15000) before++; } else if (media[i] <= t) after++;
+      }
+      log(visit.id + ': playing ' + rel(t) + ' after the swipe' +
+        ' | player data ' + (pd ? 'requested ' + rel(pd.start) + ', done ' + rel(pd.end) : 'not seen') +
+        ' | video loadstart ' + (ls ? rel(ls) : 'not seen') +
+        ' | video requests: ' + before + ' in the 15s before, ' + after + ' after');
+    } catch (err) { log('timing failed', err); }
+  }, true);
+
+  log('timing loaded');
+})();
+
 // ---- Feeds (Home, Subscriptions): going back shows the same feed, scrolled to where you were.
 // m.youtube often fetches a brand-new feed when you go back, and always starts at the top.
 // For each feed we keep copies of its responses (first page + each "load more" page, keyed
