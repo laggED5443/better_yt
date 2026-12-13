@@ -396,6 +396,15 @@
        overscroll-behavior stops the Shorts scroller handing the pull to the page, and on the
        root it turns off the bounce the refresh control needs. */
     html.byt-shorts, html.byt-shorts body, html.byt-shorts * { overscroll-behavior-y: none !important; }
+    /* v53: on the watch page the top bar is transparent at the top of the page, over its black
+       background element, which sits *behind* the page (z-index -1). Scrolling up from the
+       top moved the title, comments and cards over that background and they showed through
+       the bar until YouTube faded it in (~0.3 s, longer when frames lag). Keep it solid in
+       the same colour (#0f0f0f dark, white light: the theme follows the system). */
+    html.byt-watch:not(.byt-fs-active) header.mobile-topbar-header { background-color: #fff !important; }
+    @media (prefers-color-scheme: dark) {
+      html.byt-watch:not(.byt-fs-active) header.mobile-topbar-header { background-color: #0f0f0f !important; }
+    }
   `;
   function updateWatchClass() {
     const root = document.documentElement;
@@ -406,76 +415,6 @@
   window.addEventListener('popstate', updateWatchClass);
   updateWatchClass();
 
-  // ---- v52 diagnostic: on the portrait watch page, scrolling up from the very top of the
-  // recommended list briefly shows the title, comments and cards where the black top bar is
-  // (its logo and search icons stay) for about a second; Safari doesn't. v51's hit test saw
-  // straight through the bar (it likely ignores pointer events). Here the bar's elements are
-  // found directly and, for 1.5 s after a touch that starts at the top, each change to them
-  // is logged, plus how often scroll events and animation frames ran (is the page's JS late?).
-  const tlog = function (msg) { (window.__bytLog || console.log)('[topbar] ' + msg); };
-  function barState(el) {
-    const cs = getComputedStyle(el), r = el.getBoundingClientRect();
-    return 'top=' + Math.round(r.top) + ' h=' + Math.round(r.height) + ' pos=' + cs.position + ' z=' + cs.zIndex +
-      ' bg=' + cs.backgroundColor + (cs.backgroundImage !== 'none' ? ' bgimg' : '') +
-      (cs.transform !== 'none' ? ' transform=' + cs.transform : '') + (parseFloat(cs.opacity) < 1 ? ' opacity=' + cs.opacity : '') +
-      (cs.visibility !== 'visible' ? ' vis=' + cs.visibility : '') + (cs.display === 'none' ? ' display=none' : '') +
-      ' class=' + (typeof el.className === 'string' ? el.className : '').slice(0, 100);
-  }
-  function findBarParts() {
-    const out = [];
-    const named = document.querySelectorAll('ytm-mobile-topbar-renderer, header, .mobile-topbar-header, #header-bar, ' +
-      '[class*="topbar" i], [class*="ambient" i]');
-    for (let i = 0; i < named.length && out.length < 6; i++) {
-      const r = named[i].getBoundingClientRect();
-      if (r.width > 100 && r.height <= 400 && r.top < 80 && r.bottom > -80) out.push(named[i]);
-    }
-    // anything else fixed or sticky at the top of the screen
-    const all = document.body ? document.body.getElementsByTagName('*') : [];
-    for (let i = 0; i < all.length && out.length < 8; i++) {
-      const el = all[i];
-      if (out.indexOf(el) >= 0) continue;
-      const r = el.getBoundingClientRect();
-      if (r.width < 100 || r.top > 60 || r.bottom < 0 || r.height > 200) continue;
-      const pos = getComputedStyle(el).position;
-      if (pos === 'fixed' || pos === 'sticky') out.push(el);
-    }
-    return out;
-  }
-  let topbarRun = 0;
-  document.addEventListener('touchstart', function (e) {
-    try {
-      if (fsEl || location.pathname !== '/watch' || e.touches.length !== 1 || window.scrollY > 2) return;
-      const run = ++topbarRun;
-      const parts = findBarParts();
-      const last = parts.map(barState);
-      tlog('touch at top: ' + parts.length + ' bar part(s)');
-      parts.forEach(function (el, i) { tlog('part ' + i + ' ' + describe(el) + ': ' + last[i]); });
-      let scrolls = 0, frames = 0, maxGap = 0, lastFrame = performance.now(), changes = 0;
-      const onScroll = function () { scrolls++; };
-      window.addEventListener('scroll', onScroll, { passive: true });
-      const frame = function (t) {
-        if (run !== topbarRun) return;
-        frames++;
-        maxGap = Math.max(maxGap, t - lastFrame);
-        lastFrame = t;
-        if (performance.now() - t0 < 1500) requestAnimationFrame(frame);
-      };
-      const t0 = performance.now();
-      requestAnimationFrame(frame);
-      const tick = function () {
-        if (run !== topbarRun) { window.removeEventListener('scroll', onScroll); return; }
-        const ms = Math.round(performance.now() - t0);
-        parts.forEach(function (el, i) {
-          const st = barState(el);
-          if (st !== last[i] && changes < 12) { changes++; last[i] = st; tlog('+' + ms + 'ms scrollY=' + Math.round(scrollY) + ' part ' + i + ': ' + st); }
-        });
-        if (ms < 1500) { setTimeout(tick, 50); return; }
-        window.removeEventListener('scroll', onScroll);
-        tlog('1.5 s: scrollY=' + Math.round(scrollY) + ', ' + scrolls + ' scroll events, ' + frames + ' frames, longest frame gap ' + Math.round(maxGap) + 'ms');
-      };
-      setTimeout(tick, 50);
-    } catch (err) { tlog('failed: ' + err); }
-  }, { passive: true, capture: true });
 
   // ---- Shorts black flash (v33). m.youtube plays every Short in the same <video>. On a swipe
   // it loads the next one and hides its thumbnail as soon as the video reports "playing", but
