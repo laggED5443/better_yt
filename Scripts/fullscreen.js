@@ -130,20 +130,94 @@
   // Class names YouTube adds while fullscreen that mention recs/related/watch-next.
   let recsClassLogs = 0;
   const recsClassObserver = new MutationObserver(function (records) {
+    let recsToggled = false;
     records.forEach(function (r) {
-      if (recsClassLogs >= 15 || r.target.nodeType !== 1) return;
+      if (r.target.nodeType !== 1) return;
       const before = (r.oldValue || '').split(/\s+/);
       const now = (typeof r.target.className === 'string' ? r.target.className : '').split(/\s+/);
       const added = now.filter(function (c) { return c && before.indexOf(c) < 0 && /recs|related|watch-?next/i.test(c); });
       const removed = before.filter(function (c) { return c && now.indexOf(c) < 0 && /recs|related|watch-?next/i.test(c); });
       if (!added.length && !removed.length) return;
+      if (added.concat(removed).indexOf('fullscreen-recs-expanded') >= 0) recsToggled = true;
+      if (recsClassLogs >= 15) return;
       recsClassLogs++;
       log('class change on ' + describe(r.target) + (added.length ? ' +' + added.join(' +') : '') + (removed.length ? ' -' + removed.join(' -') : ''));
     });
+    if (recsToggled) syncRecs();
   });
   function watchRecsClasses(on) {
     if (on) { recsClassLogs = 0; recsClassObserver.observe(document.documentElement, { subtree: true, attributes: true, attributeFilter: ['class'], attributeOldValue: true }); }
     else recsClassObserver.disconnect();
+  }
+
+  // ---- v48: "More videos" in fullscreen. On a swipe up YouTube only darkens the player
+  // (player-controls-background.fullscreen-recs-expanded) and expects the page's own
+  // recommended list to show over it, which it can in real fullscreen but not in ours: the
+  // player sits above the whole page. So while that class is on, the list is lifted above the
+  // player as a scrollable panel. (Class names here avoid "recs"/"related"/"watch-next" so the
+  // observer above doesn't see our own changes.)
+  let liftedList = null;
+  let startListTop = 0; // liftedList.scrollTop when the current touch started
+  function findListContainer() {
+    const sections = document.querySelectorAll('.single-column-watch-next-modern-panels');
+    if (!sections.length) return null;
+    let biggest = sections[0];
+    for (let i = 1; i < sections.length; i++) {
+      if (sections[i].getBoundingClientRect().height > biggest.getBoundingClientRect().height) biggest = sections[i];
+    }
+    const parts = Array.prototype.slice.call(sections);
+    const chips = document.querySelector('.related-chips-slot-wrapper');
+    if (chips) parts.push(chips);
+    let anc = biggest.parentElement;
+    while (anc && !parts.every(function (p) { return anc.contains(p); })) anc = anc.parentElement;
+    if (anc && anc !== document.body && !anc.contains(fsEl)) return { el: anc, parts: parts };
+    // The tightest common box also holds the player: lift the largest list on its own.
+    return fsEl.contains(biggest) ? null : { el: biggest, parts: [biggest] };
+  }
+  // Inside the lifted box, hide whatever isn't the list (title, description...) while it's up.
+  function hideNonList(node, parts) {
+    for (let i = 0; i < node.children.length; i++) {
+      const c = node.children[i];
+      if (parts.indexOf(c) >= 0) continue;
+      if (parts.some(function (p) { return c.contains(p); })) hideNonList(c, parts);
+      else if (!/^(STYLE|SCRIPT|TEMPLATE)$/.test(c.tagName)) c.classList.add('byt-list-skip');
+    }
+  }
+  function liftRecs() {
+    if (liftedList || !fsEl) return;
+    const found = findListContainer();
+    if (!found) { log('More videos: no recommended list found to show'); return; }
+    const el = found.el;
+    liftedList = el;
+    hideNonList(el, found.parts);
+    el.classList.add('byt-lifted-list');
+    for (let a = el.parentElement; a && a !== document.documentElement && !a.contains(fsEl); a = a.parentElement) {
+      a.classList.add('byt-lifted-anc');
+    }
+    document.documentElement.classList.add('byt-list-up');
+    el.scrollTop = 0;
+    relatedOpen = true;
+    log('More videos: showing ' + describe(el) + ', hid ' + document.querySelectorAll('.byt-list-skip').length + ' other part(s)');
+  }
+  function unliftRecs(why) {
+    if (!liftedList) return;
+    liftedList.classList.remove('byt-lifted-list');
+    document.querySelectorAll('.byt-list-skip').forEach(function (a) { a.classList.remove('byt-list-skip'); });
+    document.querySelectorAll('.byt-lifted-anc').forEach(function (a) { a.classList.remove('byt-lifted-anc'); });
+    document.documentElement.classList.remove('byt-list-up');
+    liftedList = null;
+    relatedOpen = false;
+    log('More videos: hidden (' + why + ')');
+  }
+  function syncRecs() {
+    const open = !!(fsEl && fsEl.querySelector('.fullscreen-recs-expanded'));
+    if (open) liftRecs(); else unliftRecs('YouTube closed it');
+  }
+  // Our own close, for swipes YouTube doesn't see as "close" (it may never get them: the list
+  // isn't inside the player). Removing the class also lets YouTube's next swipe up re-add it.
+  function closeRecs(why) {
+    unliftRecs(why);
+    if (fsEl) fsEl.querySelectorAll('.fullscreen-recs-expanded').forEach(function (n) { n.classList.remove('fullscreen-recs-expanded'); });
   }
 
   // ---- CSS for the fake fullscreen
@@ -179,6 +253,17 @@
     .byt-fs .fullscreen-watch-next-entrypoint-wrapper,
     .byt-fs ytm-fullscreen-related-videos-entry-point-view-model { display: none !important; }
     .byt-fs .byt-hidden { display: none !important; }
+    /* v48: the page's recommended list, lifted over the player while "More videos" is open */
+    html.byt-fs-active .byt-list-skip { display: none !important; }
+    html.byt-fs-active .byt-lifted-anc { transform: none !important; filter: none !important; backdrop-filter: none !important;
+      perspective: none !important; contain: none !important; will-change: auto !important; z-index: 2147483647 !important; }
+    html.byt-fs-active .byt-lifted-list { position: fixed !important; left: 0 !important; right: 0 !important;
+      top: 28vh !important; bottom: 0 !important; width: auto !important; height: auto !important; max-height: none !important;
+      margin: 0 !important; transform: none !important; z-index: 2147483647 !important;
+      overflow-x: hidden !important; overflow-y: auto !important; -webkit-overflow-scrolling: touch;
+      overscroll-behavior: contain !important; touch-action: pan-y !important;
+      padding: 0 env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left) !important;
+      background: var(--yt-spec-base-background, #0f0f0f) !important; border-radius: 12px 12px 0 0 !important; }
     .byt-fs video { width: 100% !important; height: 100% !important; left: 0 !important; top: 0 !important;
       object-fit: contain !important; }
   `;
@@ -361,6 +446,7 @@
     log('exit because: ' + (reason || 'unknown'));
     watchBody(false);
     watchRecsClasses(false);
+    unliftRecs('left fullscreen');
     stopProbe();
     // v43: the mark used to stay forever, lifting that element above the player in every
     // later fullscreen.
@@ -492,6 +578,7 @@
     if (e.touches.length !== 1) return;
     const target = e.target;
     startTarget = target;
+    startListTop = liftedList ? liftedList.scrollTop : 0;
     // Diagnostic: a tap in fullscreen that lands outside the player (v43 skipped anything with
     // "menu" in its class, which hid the card menu button we were looking for).
     if (fsEl && target && target.nodeType === 1) {
@@ -505,7 +592,7 @@
     }
     startPlayer = target && target.closest ? (target.closest(CONTAINERS) || target.closest(PLAYER)) : null;
     // The panel was closed some other way (e.g. a tap): forget it, or the next swipe down is eaten.
-    if (relatedOpen && fsEl) { try { if (!relatedPanelVisible()) relatedOpen = false; } catch (err) { /* ignore */ } }
+    if (relatedOpen && fsEl && !liftedList) { try { if (!relatedPanelVisible()) relatedOpen = false; } catch (err) { /* ignore */ } }
     sx = e.touches[0].clientX; sy = e.touches[0].clientY; st = Date.now();
   }, { passive: true, capture: true });
 
@@ -609,6 +696,11 @@
     const dx = e.changedTouches[0].clientX - sx;
     const dy = e.changedTouches[0].clientY - sy;
     const ms = Date.now() - st;
+    // v48: touches on the lifted "More videos" list scroll it; a swipe down from its top closes it.
+    if (fsEl && liftedList && startTarget && liftedList.contains(startTarget)) {
+      if (dy >= 60 && ms <= SWIPE_MAX_MS && Math.abs(dy) >= Math.abs(dx) * 1.5 && startListTop <= 0) closeRecs('swipe down on the list');
+      return;
+    }
     // v31: in fullscreen, log every downward drag we don't act on, so a swipe down that
     // "didn't work" shows why. (Taps and small drags are left out.)
     if (fsEl && dy >= 40) {
@@ -654,10 +746,11 @@
         return;
       }
       // A swipe down that closes the "More videos" panel must not also exit fullscreen.
-      const panel = relatedPanelVisible();
+      const panel = !!liftedList || relatedPanelVisible();
       if (relatedOpen || panel) {
         log('swipe down closed More videos (panel=' + panel + ', flag=' + relatedOpen + '), staying fullscreen (' + describeRelated() + ')');
         relatedOpen = false;
+        closeRecs('swipe down on the player');
         return;
       }
       noEnterUntil = Date.now() + 1000;
