@@ -9,9 +9,13 @@ struct LoadedScripts {
 }
 
 /// Resolves the injected scripts: live from GitHub -> last cached copy -> copy bundled in the app.
-/// Fixing a script = edit Scripts/*.js, bump Scripts/version.txt, push, relaunch the app.
+/// Fixing a script = edit Scripts/*.js, bump Scripts/version.txt, push, relaunch the app (live within seconds).
 final class ScriptLoader {
-    static let remoteBase = URL(string: "https://raw.githubusercontent.com/laggED5443/better_yt/main/Scripts/")!
+    static let rawRoot = "https://raw.githubusercontent.com/laggED5443/better_yt/"
+    /// raw.githubusercontent.com caches branch URLs (".../main/...") for 5 minutes, but a URL naming a
+    /// commit SHA is fresh. The API reports main's head commit within seconds of a push, so we ask it first.
+    /// Unauthenticated limit: 60 requests/hour per IP, plenty for app launches. Falls back to "main".
+    static let headCommitAPI = URL(string: "https://api.github.com/repos/laggED5443/better_yt/commits/main")!
     private static let files = ["bridge.js", "adblock.js", "fullscreen.js", "version.txt"]
     private static let bundledKey = "useBundledScripts"
 
@@ -69,14 +73,37 @@ final class ScriptLoader {
         return out
     }
 
+    private func headCommit() async -> String? {
+        var req = URLRequest(url: Self.headCommitAPI)
+        req.setValue("application/vnd.github.sha", forHTTPHeaderField: "Accept")
+        req.setValue("BetterYT", forHTTPHeaderField: "User-Agent")
+        do {
+            let (data, response) = try await session.data(for: req)
+            let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+            guard status == 200, let text = String(data: data, encoding: .utf8) else {
+                DebugLog.shared.add("head commit lookup failed (HTTP \(status)), using main")
+                return nil
+            }
+            let sha = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            let isSha = sha.count == 40 && sha.allSatisfy { $0.isHexDigit }
+            return isSha ? sha : nil
+        } catch {
+            DebugLog.shared.add("head commit lookup failed: \(error.localizedDescription), using main")
+            return nil
+        }
+    }
+
     private func fetchRemote() async -> [String: String]? {
         let stamp = String(Int(Date().timeIntervalSince1970))
         let session = self.session
+        let ref = await headCommit() ?? "main"
+        DebugLog.shared.add("scripts from \(ref == "main" ? "main" : String(ref.prefix(7)))")
+        let base = URL(string: Self.rawRoot + ref + "/Scripts/")!
         do {
             return try await withThrowingTaskGroup(of: (String, String).self) { group in
                 for name in Self.files {
                     group.addTask {
-                        var comps = URLComponents(url: Self.remoteBase.appendingPathComponent(name),
+                        var comps = URLComponents(url: base.appendingPathComponent(name),
                                                   resolvingAgainstBaseURL: false)!
                         comps.queryItems = [URLQueryItem(name: "t", value: stamp)]
                         let (data, response) = try await session.data(from: comps.url!)
