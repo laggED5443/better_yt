@@ -94,6 +94,58 @@
     }).join('; ') || 'none on screen';
   }
 
+  // ---- v47 diagnostic: what YouTube does when "More videos" opens in fullscreen. After a
+  // swipe up on a scrolled-down watch page it shows a dark backdrop
+  // (player-controls-background.fullscreen-recs-expanded) with nothing in it, while the page's
+  // own watch-next list sits behind the player, far above the screen.
+  function boxOf(el) {
+    const r = el.getBoundingClientRect();
+    const cs = getComputedStyle(el);
+    return describe(el) + ' @' + Math.round(r.left) + ',' + Math.round(r.top) + ' ' + Math.round(r.width) + 'x' + Math.round(r.height) +
+      (fsEl && fsEl.contains(el) ? ' in-player' : ' page') + ' {pos=' + cs.position + ' z=' + cs.zIndex +
+      (cs.transform !== 'none' ? ' transform=' + cs.transform : '') + (cs.display === 'none' ? ' display=none' : '') +
+      (cs.visibility !== 'visible' ? ' vis=' + cs.visibility : '') + (parseFloat(cs.opacity) < 1 ? ' opacity=' + cs.opacity : '') +
+      (el.scrollTop ? ' scrollTop=' + Math.round(el.scrollTop) : '') + (cs.overflowY !== 'visible' ? ' overflowY=' + cs.overflowY : '') + '}';
+  }
+  function dumpRecs(when) {
+    try {
+      log('recs ' + when + ': scrollY=' + Math.round(scrollY) + ' viewport=' + innerWidth + 'x' + innerHeight +
+        ' html.class=' + (document.documentElement.className || '').slice(0, 120));
+      const els = document.querySelectorAll('[class*="recs" i], [class*="related" i], [class*="watch-next" i], [class*="WatchNext"], [class*="scwnr" i]');
+      let n = 0;
+      for (let i = 0; i < els.length && n < 10; i++) {
+        const r = els[i].getBoundingClientRect();
+        if (!r.width && !r.height) continue;
+        n++;
+        log('recs el: ' + boxOf(els[i]));
+      }
+      log('recs: ' + n + ' sized element(s) of ' + els.length);
+      [[0.5, 0.5], [0.5, 0.85]].forEach(function (pt) {
+        const x = innerWidth * pt[0], y = innerHeight * pt[1];
+        log('recs stack at ' + Math.round(x) + ',' + Math.round(y) + ': ' +
+          document.elementsFromPoint(x, y).slice(0, 7).map(describe).join(' > '));
+      });
+    } catch (e) { log('recs dump failed: ' + e); }
+  }
+  // Class names YouTube adds while fullscreen that mention recs/related/watch-next.
+  let recsClassLogs = 0;
+  const recsClassObserver = new MutationObserver(function (records) {
+    records.forEach(function (r) {
+      if (recsClassLogs >= 15 || r.target.nodeType !== 1) return;
+      const before = (r.oldValue || '').split(/\s+/);
+      const now = (typeof r.target.className === 'string' ? r.target.className : '').split(/\s+/);
+      const added = now.filter(function (c) { return c && before.indexOf(c) < 0 && /recs|related|watch-?next/i.test(c); });
+      const removed = before.filter(function (c) { return c && now.indexOf(c) < 0 && /recs|related|watch-?next/i.test(c); });
+      if (!added.length && !removed.length) return;
+      recsClassLogs++;
+      log('class change on ' + describe(r.target) + (added.length ? ' +' + added.join(' +') : '') + (removed.length ? ' -' + removed.join(' -') : ''));
+    });
+  });
+  function watchRecsClasses(on) {
+    if (on) { recsClassLogs = 0; recsClassObserver.observe(document.documentElement, { subtree: true, attributes: true, attributeFilter: ['class'], attributeOldValue: true }); }
+    else recsClassObserver.disconnect();
+  }
+
   // ---- CSS for the fake fullscreen
   const style = document.createElement('style');
   style.textContent = `
@@ -299,6 +351,7 @@
     log('enter requested=' + describe(requested) + ' target=' + describe(target) + ' aspect=' + aspect.toFixed(2) +
       ' scrollY=' + Math.round(savedScroll) + '->' + Math.round(window.scrollY));
     watchBody(true);
+    watchRecsClasses(true);
     fire(reqEl);
     startProbe();
   }
@@ -307,6 +360,7 @@
     if (!fsEl) return;
     log('exit because: ' + (reason || 'unknown'));
     watchBody(false);
+    watchRecsClasses(false);
     stopProbe();
     // v43: the mark used to stay forever, lifting that element above the player in every
     // later fullscreen.
@@ -592,6 +646,7 @@
           else if (wait === 800) log('swipe up in fullscreen: no More videos panel opened (candidates: ' + describeRelated() + ')');
         }, wait);
       });
+      setTimeout(function () { if (fsEl) dumpRecs('900ms after swipe up'); }, 900);
     } else if (dy > 0 && fsEl) {
       const sheet = startTarget && startTarget.closest ? startTarget.closest(SHEETS) : null;
       if (sheet) {
