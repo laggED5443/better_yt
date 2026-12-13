@@ -53,15 +53,45 @@
   }
 
   // Is YouTube's fullscreen "More videos" panel showing? (the small entry-point button doesn't count)
-  function relatedPanelVisible() {
-    const els = document.querySelectorAll('[class*="RelatedVideos"], [class*="relatedVideos"], [class*="related-videos"], [class*="WatchNext"], [class*="watch-next"]');
+  const RELATED = '[class*="RelatedVideos"], [class*="relatedVideos"], [class*="related-videos"], [class*="WatchNext"], [class*="watch-next"]';
+  function relatedCandidates() {
+    const out = [];
+    const els = document.querySelectorAll(RELATED);
     for (let i = 0; i < els.length; i++) {
       const el = els[i];
-      if (/EntryPoint|entrypoint/.test(el.className)) continue;
+      if (typeof el.className === 'string' && /EntryPoint|entrypoint/.test(el.className)) continue;
       const r = el.getBoundingClientRect();
-      if (r.height > 120 && r.width > 120 && r.bottom > 0 && r.top < innerHeight) return true;
+      if (r.height > 120 && r.width > 120 && r.bottom > 0 && r.top < innerHeight && r.right > 0 && r.left < innerWidth) out.push(el);
+    }
+    return out;
+  }
+  // v46: on screen isn't enough: it must be the topmost thing somewhere. After scrolling down
+  // the watch page, the page's own recommended list sits in the viewport *behind* the
+  // fullscreen player, and counted as an open panel, so every swipe down was swallowed.
+  function onTopSomewhere(el) {
+    const r = el.getBoundingClientRect();
+    const l = Math.max(r.left, 0), t = Math.max(r.top, 0);
+    const w = Math.min(r.right, innerWidth) - l, h = Math.min(r.bottom, innerHeight) - t;
+    if (w <= 0 || h <= 0) return false;
+    const pts = [[0.5, 0.5], [0.25, 0.25], [0.75, 0.25], [0.25, 0.75], [0.75, 0.75]];
+    for (let i = 0; i < pts.length; i++) {
+      const hit = document.elementFromPoint(l + w * pts[i][0], t + h * pts[i][1]);
+      if (hit && el.contains(hit)) return true;
     }
     return false;
+  }
+  function relatedPanelVisible() {
+    const els = relatedCandidates();
+    for (let i = 0; i < els.length; i++) if (onTopSomewhere(els[i])) return true;
+    return false;
+  }
+  // Diagnostic (v46): where the candidates are, so a swipe up that shows nothing can be explained.
+  function describeRelated() {
+    return relatedCandidates().slice(0, 4).map(function (el) {
+      const r = el.getBoundingClientRect();
+      return describe(el) + ' @' + Math.round(r.left) + ',' + Math.round(r.top) + ' ' + Math.round(r.width) + 'x' + Math.round(r.height) +
+        (fsEl && fsEl.contains(el) ? ' in-player' : ' page') + (onTopSomewhere(el) ? ' on-top' : ' hidden');
+    }).join('; ') || 'none on screen';
   }
 
   // ---- CSS for the fake fullscreen
@@ -266,7 +296,8 @@
     document.documentElement.classList.add('byt-fs-active');
     const aspect = videoAspect(target);
     send({ type: 'fullscreen', fs: true, landscape: aspect > 1.05 });
-    log('enter requested=' + describe(requested) + ' target=' + describe(target) + ' aspect=' + aspect.toFixed(2));
+    log('enter requested=' + describe(requested) + ' target=' + describe(target) + ' aspect=' + aspect.toFixed(2) +
+      ' scrollY=' + Math.round(savedScroll) + '->' + Math.round(window.scrollY));
     watchBody(true);
     fire(reqEl);
     startProbe();
@@ -558,7 +589,7 @@
         setTimeout(function () {
           if (relatedCheck !== token || !fsEl || relatedOpen) return;
           if (relatedPanelVisible()) { relatedOpen = true; log('swipe up opened More videos'); }
-          else if (wait === 800) log('swipe up in fullscreen: no More videos panel opened');
+          else if (wait === 800) log('swipe up in fullscreen: no More videos panel opened (candidates: ' + describeRelated() + ')');
         }, wait);
       });
     } else if (dy > 0 && fsEl) {
@@ -570,7 +601,7 @@
       // A swipe down that closes the "More videos" panel must not also exit fullscreen.
       const panel = relatedPanelVisible();
       if (relatedOpen || panel) {
-        log('swipe down closed More videos (panel=' + panel + ', flag=' + relatedOpen + '), staying fullscreen');
+        log('swipe down closed More videos (panel=' + panel + ', flag=' + relatedOpen + '), staying fullscreen (' + describeRelated() + ')');
         relatedOpen = false;
         return;
       }
