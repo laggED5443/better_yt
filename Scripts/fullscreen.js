@@ -436,16 +436,30 @@
       padding-bottom: 0 !important; margin: 0 !important;
       border: 0.5px solid rgba(0, 0, 0, 0.08) !important; border-radius: 26px !important;
       overflow: hidden !important;
-      background: rgba(255, 255, 255, 0.82) !important;
+      background: rgba(255, 255, 255, 0.66) !important;
+      transition: transform 0.25s ease !important; will-change: transform;
       -webkit-backdrop-filter: saturate(180%) blur(20px); backdrop-filter: saturate(180%) blur(20px);
       box-shadow: 0 4px 18px rgba(0, 0, 0, 0.18) !important; }
     ytm-pivot-bar-renderer ytm-pivot-bar-item-renderer,
     ytm-pivot-bar-renderer .pivot-bar-item-tab { background: transparent !important; }
     @media (prefers-color-scheme: dark) {
       ytm-pivot-bar-renderer {
-        background: rgba(39, 39, 39, 0.82) !important;
+        background: rgba(39, 39, 39, 0.62) !important;
         border-color: rgba(255, 255, 255, 0.1) !important;
         box-shadow: 0 4px 18px rgba(0, 0, 0, 0.5) !important; }
+    }
+    /* Hidden while scrolling down: slides below the screen edge. */
+    html.byt-bar-hidden ytm-pivot-bar-renderer {
+      transform: translateY(calc(100% + var(--byt-safe-bottom, env(safe-area-inset-bottom, 0px)) + 12px)) !important; }
+    /* The current page's tab gets a pill behind it. */
+    ytm-pivot-bar-renderer .byt-tab-active { position: relative !important; }
+    ytm-pivot-bar-renderer .byt-tab-active::before {
+      content: ''; position: absolute; top: 4px; bottom: 4px; left: 4px; right: 4px;
+      border-radius: 20px; background: rgba(0, 0, 0, 0.09); pointer-events: none; z-index: 0; }
+    ytm-pivot-bar-renderer .byt-tab-active > * { position: relative; z-index: 1; }
+    ytm-pivot-bar-renderer .byt-tab-active .pivot-bar-item-title { font-weight: 600 !important; }
+    @media (prefers-color-scheme: dark) {
+      ytm-pivot-bar-renderer .byt-tab-active::before { background: rgba(255, 255, 255, 0.16); }
     }
     /* Room below the last feed item so it can scroll clear of the floating bar. */
     html:not(.byt-watch):not(.byt-shorts):not(.byt-fs-active) body::after {
@@ -455,6 +469,86 @@
     :is(bottom-sheet-container, .bottom-sheet-container) {
       padding-bottom: var(--byt-safe-bottom, env(safe-area-inset-bottom, 0px)) !important; }
   `;
+
+  // Which tab is the current page. YouTube's own selected state isn't reliably visible on the
+  // bar, so the tab is matched from the URL: first by the item's own link, then by its label.
+  const TABS = [
+    { test: function (p) { return p === '/'; }, href: /^\/(\?|$)/, label: /^home$/i },
+    { test: function (p) { return p.indexOf('/shorts') === 0; }, href: /^\/shorts/, label: /^shorts$/i },
+    { test: function (p) { return p === '/feed/subscriptions'; }, href: /^\/feed\/subscriptions/, label: /^subscriptions$/i },
+    { test: function (p) { return /^\/feed\/(you|library|history|playlists)/.test(p); }, href: /^\/feed\/(you|library)/, label: /^(you|library)$/i },
+  ];
+  let loggedTabs = false;
+  function markActiveTab() {
+    try {
+      const bar = document.querySelector('ytm-pivot-bar-renderer');
+      if (!bar) return;
+      const items = Array.prototype.slice.call(bar.querySelectorAll('ytm-pivot-bar-item-renderer'));
+      if (!loggedTabs && items.length) {
+        loggedTabs = true;
+        log('tab bar items: ' + items.map(function (it) {
+          const a = it.querySelector('a[href]');
+          return '"' + (it.textContent || '').trim() + '" ' + (a ? a.getAttribute('href') : '-');
+        }).join(', '));
+      }
+      const path = location.pathname;
+      const tab = TABS.filter(function (t) { return t.test(path); })[0];
+      let active = null;
+      if (tab) {
+        active = items.filter(function (it) {
+          const a = it.querySelector('a[href]');
+          return a && tab.href.test(a.getAttribute('href') || '');
+        })[0] || items.filter(function (it) {
+          const t = it.querySelector('.pivot-bar-item-title');
+          return tab.label.test(((t || it).textContent || '').trim());
+        })[0] || null;
+      }
+      items.forEach(function (it) { it.classList.toggle('byt-tab-active', it === active); });
+    } catch (err) { log('markActiveTab failed', err && err.message); }
+  }
+  // The bar is created and re-rendered by YouTube after we run, so re-check on navigation
+  // and for a little while after it (the bar can appear late).
+  function markSoon() {
+    markActiveTab();
+    [200, 800, 2000].forEach(function (ms) { setTimeout(markActiveTab, ms); });
+  }
+  window.addEventListener('byt-navigate', markSoon);
+  window.addEventListener('popstate', markSoon);
+  document.addEventListener('DOMContentLoaded', markSoon);
+  window.addEventListener('load', markSoon);
+  // A tap on a tab: mark it straight away rather than waiting for the URL to change.
+  document.addEventListener('click', function (e) {
+    const it = e.target && e.target.closest && e.target.closest('ytm-pivot-bar-item-renderer');
+    if (!it) return;
+    document.querySelectorAll('ytm-pivot-bar-renderer .byt-tab-active').forEach(function (x) { x.classList.remove('byt-tab-active'); });
+    it.classList.add('byt-tab-active');
+  }, true);
+
+  // Hide the bar while scrolling down, bring it back on scroll up or near the top.
+  // A plain scroll listener (never blocks scrolling, unlike a non-passive touchmove).
+  let lastY = 0;
+  let barQuietUntil = 0; // ignore scrolls we didn't cause (feed scroll restore after navigating)
+  let scrollQueued = false;
+  function setBarHidden(on) { document.documentElement.classList.toggle('byt-bar-hidden', on); }
+  function onScroll() {
+    scrollQueued = false;
+    const y = window.scrollY || 0;
+    const dy = y - lastY;
+    if (Date.now() < barQuietUntil || y < 60) { setBarHidden(false); lastY = y; return; }
+    if (dy > 8) { setBarHidden(true); lastY = y; } else if (dy < -8) { setBarHidden(false); lastY = y; }
+  }
+  window.addEventListener('scroll', function () {
+    if (scrollQueued) return;
+    scrollQueued = true;
+    requestAnimationFrame(onScroll);
+  }, { passive: true });
+  function resetBar() {
+    setBarHidden(false);
+    barQuietUntil = Date.now() + 1500;
+    lastY = window.scrollY || 0;
+  }
+  window.addEventListener('byt-navigate', resetBar);
+  window.addEventListener('popstate', resetBar);
 
   // ---- Shorts black flash. On a swipe m.youtube loads the next Short and hides its thumbnail
   // as soon as the video reports "playing", but iOS draws the first frame ~200ms later, so the
