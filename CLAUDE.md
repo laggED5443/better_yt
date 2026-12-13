@@ -29,6 +29,7 @@ One handler: `window.webkit.messageHandlers.byt.postMessage({type, ...})` with t
 - Restoring Home scroll past about 34,000 px got the web content process killed (hence the 25,000 px cap).
 - Videos with ads start ~4–5 s late whatever we do. If 3–16 s stalls return, set `STRIP_PLAYER_ADS` to false.
 - Shorts black flash: on iOS, `requestVideoFrameCallback` fires before the frame is on screen (7–76 ms after `playing` on a revisited Short, with the frame showing ~200–300 ms later). So the cover holds at least `HOLD_MS` = 300 ms after `playing` (normal swipes take 210–330 ms, so 200 risks the flash), and each `<video>` gets its own cover, since two can load at once. Reproduce by swiping back and forth onto the same Short.
+- `ytm-bottom-sheet-renderer` is the three-dot menu *button* on every feed card, not a sheet (the sheet is `bottom-sheet-container`). Lifting it above the fullscreen player put the recommended cards' dots over the video.
 - YouTube's `<video>` plays from a `blob:` URL, so a canvas can read its pixels: useful for checking what a video actually drew.
 
 ## Workflow rules

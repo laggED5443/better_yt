@@ -76,9 +76,12 @@
       max-width: none !important; max-height: none !important; min-height: 0 !important;
       margin: 0 !important; padding: 0 !important;
       z-index: 2147483000 !important; background: #000 !important; transform: none !important; }
-    /* menus/sheets YouTube opens elsewhere in the page must sit above the fullscreen player */
+    /* menus/sheets YouTube opens elsewhere in the page must sit above the fullscreen player.
+       v45: not ytm-bottom-sheet-renderer: that is the three-dot button on every feed card
+       (ytm-bottom-sheet-renderer.media-item-menu), so lifting it put the recommended cards'
+       dots over the video. The sheet it opens is bottom-sheet-container. */
     html.byt-fs-active .byt-fs-popup,
-    html.byt-fs-active :is(bottom-sheet-container, ytm-bottom-sheet-renderer, .bottom-sheet-container,
+    html.byt-fs-active :is(bottom-sheet-container, .bottom-sheet-container,
       ytm-menu-popup-renderer, ytm-dialog, .dialog-container, ytm-popup-container, #popup-container,
       .player-settings-menu) { z-index: 2147483647 !important; }
     .byt-fs #player, .byt-fs .player-size, .byt-fs #movie_player, .byt-fs .html5-video-player,
@@ -210,10 +213,9 @@
         }
       }
       // Every on-screen button: is it actually the topmost thing at its own centre? One outside
-      // the player that is, sits over the video. Menu-looking ones inside the player are listed
-      // too, in case the dots belong to a panel inside the player container.
+      // the player that is, sits over the video.
       const btns = document.querySelectorAll('button, [role="button"]');
-      let outside = 0, inside = 0;
+      let outside = 0;
       for (let k = 0; k < btns.length; k++) {
         const bt = btns[k];
         const r = bt.getBoundingClientRect();
@@ -224,21 +226,15 @@
         const box = Math.round(r.left) + ',' + Math.round(r.top) + ' ' + Math.round(r.width) + 'x' + Math.round(r.height);
         if (!fsEl.contains(bt)) {
           if (++outside <= 5) { log('button over player "' + btnLabel(bt) + '" at ' + box); reportIntruder(bt, cx, cy, when + ', button'); }
-        } else if (/menu|action|more/i.test(btnLabel(bt) + ' ' + (bt.className || '')) && !bt.closest(CONTROLS)) {
-          if (++inside <= 5) {
-            const up = [];
-            for (let n = bt; n && n !== fsEl && up.length < 6; n = n.parentElement) up.push(describe(n));
-            log('menu-like button INSIDE player, outside controls "' + btnLabel(bt) + '" at ' + box + ': ' + up.join(' < '));
-          }
         }
       }
-      log('probe ' + when + ': ' + seen.length + ' grid hit(s) and ' + outside + ' button(s) over the player, ' +
-        inside + ' menu-like button(s) in the player outside its controls');
+      log('probe ' + when + ': ' + (seen.length || outside ? seen.length + ' grid hit(s) and ' + outside +
+        ' button(s) over the player' : 'player on top everywhere'));
     } catch (e) { log('probe failed: ' + e); }
   }
   function startProbe() {
     stopProbe();
-    [1000, 3000].forEach(function (ms) {
+    [1000].forEach(function (ms) {
       probeTimers.push(setTimeout(function () { probeOverlap(ms + 'ms after enter'); }, ms));
     });
   }
@@ -411,16 +407,12 @@
     if (e.touches.length !== 1) return;
     const target = e.target;
     startTarget = target;
-    // v44 diagnostic: log every tap in fullscreen (v43 skipped anything with "menu" in its class,
-    // which included the card's menu button we were looking for).
+    // Diagnostic: a tap in fullscreen that lands outside the player (v43 skipped anything with
+    // "menu" in its class, which hid the card menu button we were looking for).
     if (fsEl && target && target.nodeType === 1) {
       try {
         const tx = e.touches[0].clientX, ty = e.touches[0].clientY;
-        if (fsEl.contains(target)) {
-          const up = [];
-          for (let n = target; n && n !== fsEl && up.length < 5; n = n.parentElement) up.push(describe(n));
-          log('tap in player at ' + Math.round(tx) + ',' + Math.round(ty) + ': ' + up.join(' < '));
-        } else {
+        if (!fsEl.contains(target)) {
           reportIntruder(target, tx, ty, 'tap');
           probeOverlap('on tap outside player');
         }
