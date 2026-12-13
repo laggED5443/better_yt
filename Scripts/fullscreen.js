@@ -492,12 +492,12 @@
   log('loaded');
 })();
 
-// ---- Home feed: going back to Home shows the same feed, scrolled to where you were.
+// ---- Feeds (Home, Subscriptions): going back shows the same feed, scrolled to where you were.
 // m.youtube often fetches a brand-new feed when you go back, and always starts at the top.
-// We keep copies of the Home feed responses (first page + each "load more" page, keyed by
-// its continuation token) and, right after a back navigation to Home, answer YouTube's
-// feed requests from those copies. Then we scroll back to where you tapped. Opening Home
-// any other way (Home tab, logo, pull-to-refresh) still loads a fresh feed.
+// For each feed we keep copies of its responses (first page + each "load more" page, keyed
+// by its continuation token) and, right after a back navigation to that feed, answer
+// YouTube's feed requests from those copies. Then we scroll back to where you tapped.
+// Opening a feed any other way (tab bar, logo, pull-to-refresh) still loads a fresh one.
 (function () {
   'use strict';
   if (window.__bytFeed) return;
@@ -506,13 +506,22 @@
     const args = ['[feed]'].concat(Array.prototype.slice.call(arguments));
     (window.__bytLog || console.log).apply(null, args);
   };
-  const isHome = function () { return location.pathname === '/'; };
+  // Page path -> browseId YouTube asks for when loading that feed.
+  const FEEDS = { '/': 'FEwhat_to_watch', '/feed/subscriptions': 'FEsubscriptions' };
+  const NAMES = { FEwhat_to_watch: 'Home', FEsubscriptions: 'Subscriptions' };
+  const currentFeed = function () {
+    return Object.prototype.hasOwnProperty.call(FEEDS, location.pathname) ? FEEDS[location.pathname] : null;
+  };
+  const isFeedId = function (id) { return Object.prototype.hasOwnProperty.call(NAMES, id); };
 
-  let home = null;          // response text of the first Home feed page
-  let pages = {};           // continuation token -> response text
-  let pageCount = 0;
-  let backAt = 0;           // time of the last back navigation to Home
-  let savedY = 0;           // Home scroll position when you last touched it
+  // browseId -> { first: response text of page 1, pages: token -> text, count, savedY }
+  const feeds = {};
+  const feedState = function (id) {
+    if (!feeds[id]) feeds[id] = { first: null, pages: {}, count: 0, savedY: 0 };
+    return feeds[id];
+  };
+  let backAt = 0;           // time of the last back navigation to a feed
+  let backFeed = null;      // which feed that was
   let restoring = false;
   let reusedPages = 0;
   // Restoring very far down renders a huge feed at once; past this the page ran out of
@@ -522,9 +531,10 @@
   // Seed from the feed embedded in the page on first load (no fetch happens then).
   document.addEventListener('DOMContentLoaded', function () {
     try {
-      if (isHome() && window.ytInitialData && !home) {
-        home = JSON.stringify(window.ytInitialData);
-        log('cached Home feed from page load (' + Math.round(home.length / 1024) + ' KB)');
+      const id = currentFeed();
+      if (id && window.ytInitialData && !feedState(id).first) {
+        feedState(id).first = JSON.stringify(window.ytInitialData);
+        log('cached ' + NAMES[id] + ' feed from page load (' + Math.round(feedState(id).first.length / 1024) + ' KB)');
       }
     } catch (e) { log('seed failed', e); }
   });
@@ -545,6 +555,7 @@
     return new TextDecoder().decode(bytes);
   }
   let loggedKind = false;
+  const loggedIds = {};
   function requestInfo(input, init) {
     const url = typeof input === 'string' ? input : (input && input.url) || String(input || '');
     if (url.indexOf('/youtubei/v1/browse') < 0) return Promise.resolve(null);
@@ -559,7 +570,9 @@
       const b = JSON.parse(text);
       if (!loggedKind) { loggedKind = true; log('browse request body: ' + kind + ' ok'); }
       if (b.continuation) return { token: b.continuation };
-      if (b.browseId === 'FEwhat_to_watch') return { home: true };
+      if (isFeedId(b.browseId)) return { feed: b.browseId };
+      // Unknown first-page request while on a feed page: log once so a renamed browseId shows up.
+      if (b.browseId && currentFeed() && !loggedIds[b.browseId]) { loggedIds[b.browseId] = true; log('browse request for unknown feed ' + b.browseId + ' on ' + location.pathname); }
       return null;
     }).catch(function (e) {
       log('could not read browse request (' + kind + '): ' + (e && e.message));
@@ -575,24 +588,27 @@
   window.fetch = function (input, init) {
     const args = arguments;
     return requestInfo(input, init).then(function (info) {
-      if (info && info.home && home && performance.now() - backAt < 3000) {
-        log('back to Home: reusing the previous feed');
-        return replay(home);
+      if (info && info.feed && info.feed === backFeed && feedState(info.feed).first && performance.now() - backAt < 3000) {
+        log('back to ' + NAMES[info.feed] + ': reusing the previous feed');
+        return replay(feedState(info.feed).first);
       }
-      if (info && info.token && pages[info.token] && (restoring || performance.now() - backAt < 15000)) {
+      if (info && info.token && backFeed && feedState(backFeed).pages[info.token] && (restoring || performance.now() - backAt < 15000)) {
         reusedPages++;
-        return replay(pages[info.token]);
+        return replay(feedState(backFeed).pages[info.token]);
       }
       const p = origFetch.apply(window, args);
       if (!info) return p;
+      const onFeed = currentFeed(); // the page this "load more" belongs to
       return p.then(function (res) {
         if (!res.ok) return res;
         res.clone().text().then(function (text) {
-          if (info.home) {
-            home = text; pages = {}; pageCount = 0;
-            log('cached new Home feed');
-          } else if (isHome() && pageCount < 30) {
-            pages[info.token] = text; pageCount++;
+          if (info.feed) {
+            const st = feedState(info.feed);
+            st.first = text; st.pages = {}; st.count = 0;
+            log('cached new ' + NAMES[info.feed] + ' feed');
+          } else if (onFeed && onFeed === currentFeed() && feedState(onFeed).count < 30) {
+            const st = feedState(onFeed);
+            st.pages[info.token] = text; st.count++;
           }
         }).catch(function () { /* ignore */ });
         return res;
@@ -607,13 +623,15 @@
     return origOpen.apply(this, arguments);
   };
 
-  // Remember the scroll position when you touch Home (i.e. just before tapping a video).
+  // Remember the scroll position when you touch a feed (i.e. just before tapping a video).
   document.addEventListener('touchstart', function () {
     if (restoring) { restoring = false; log('scroll restore cancelled (you touched the screen)'); }
-    if (isHome()) savedY = window.scrollY;
+    const id = currentFeed();
+    if (id) feedState(id).savedY = window.scrollY;
   }, { passive: true, capture: true });
 
-  function restoreScroll() {
+  function restoreScroll(id) {
+    const savedY = feedState(id).savedY;
     const target = Math.min(savedY, MAX_RESTORE_Y);
     if (target < 50) return;
     reusedPages = 0;
@@ -621,39 +639,40 @@
     const t0 = performance.now();
     let doneAt = 0;
     (function step() {
-      if (!restoring || !isHome()) { restoring = false; return; }
+      if (!restoring || currentFeed() !== id) { restoring = false; return; }
       const elapsed = performance.now() - t0;
       const maxY = document.documentElement.scrollHeight - innerHeight;
       if (maxY >= target) {
         if (Math.abs(window.scrollY - target) > 5) window.scrollTo(0, target);
-        if (!doneAt) { doneAt = performance.now(); log('restored scroll to ' + Math.round(target) + (savedY > target ? ' (capped, was ' + Math.round(savedY) + ')' : '') + ' in ' + Math.round(elapsed) + 'ms, ' + reusedPages + ' cached pages'); }
+        if (!doneAt) { doneAt = performance.now(); log(NAMES[id] + ': restored scroll to ' + Math.round(target) + (savedY > target ? ' (capped, was ' + Math.round(savedY) + ')' : '') + ' in ' + Math.round(elapsed) + 'ms, ' + reusedPages + ' cached pages'); }
         // YouTube sometimes jumps back to the top while it finishes rendering: hold briefly.
         if (performance.now() - doneAt > 1200) { restoring = false; return; }
       } else {
         window.scrollTo(0, maxY); // reach the bottom so YouTube loads the next (cached) page
       }
-      if (elapsed > 8000) { restoring = false; log('scroll restore gave up at ' + Math.round(window.scrollY) + '/' + Math.round(target)); return; }
+      if (elapsed > 8000) { restoring = false; log(NAMES[id] + ': scroll restore gave up at ' + Math.round(window.scrollY) + '/' + Math.round(target)); return; }
       setTimeout(step, 50);
     })();
   }
 
-  let wasHome = isHome();
+  let wasFeed = currentFeed();
   window.addEventListener('popstate', function () {
-    const nowHome = isHome();
-    if (nowHome && !wasHome) {
+    const nowFeed = currentFeed();
+    if (nowFeed && nowFeed !== wasFeed) {
       backAt = performance.now();
-      setTimeout(restoreScroll, 300);
+      backFeed = nowFeed;
+      setTimeout(function () { restoreScroll(nowFeed); }, 300);
       // If the reused feed somehow didn't render, fall back to a normal reload.
       setTimeout(function () {
-        if (isHome() && !document.querySelector('a[href*="/watch?v="]')) {
-          log('Home is empty after going back, reloading');
+        if (currentFeed() === nowFeed && !document.querySelector('a[href*="/watch?v="], a[href*="/shorts/"]')) {
+          log(NAMES[nowFeed] + ' is empty after going back, reloading');
           location.reload();
         }
       }, 4000);
     }
-    wasHome = nowHome;
+    wasFeed = nowFeed;
   });
-  window.addEventListener('byt-navigate', function () { wasHome = isHome(); });
+  window.addEventListener('byt-navigate', function () { wasFeed = currentFeed(); });
 
   log('loaded');
 })();

@@ -16,7 +16,7 @@ BetterYT is a personal, sideloaded iOS app that wraps m.youtube.com in a WKWebVi
 - `Scripts/`, injected at document start into the main frame, in this order:
   - `bridge.js`: console → native logging (`__bytLog`, `__bytSend`), and system theme sync via the `PREF` cookie plus a reload.
   - `adblock.js`: layer 2 prunes ad data from YouTube's JSON; layer 3 mutes and fast-forwards ads that still play. Also fakes success for ad/tracking requests, shows the wait badge, and runs the watchdog.
-  - `fullscreen.js`: CSS fake fullscreen that keeps YouTube's controls, swipe gestures, Shorts first-frame cover, Home feed cache and scroll restore.
+  - `fullscreen.js`: CSS fake fullscreen that keeps YouTube's controls, swipe gestures, Shorts first-frame cover, Home and Subscriptions feed cache and scroll restore.
   - `version.txt`: shown in the debug overlay.
 
 ## Native ↔ JS messages
