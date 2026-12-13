@@ -36,6 +36,7 @@ One handler: `window.webkit.messageHandlers.byt.postMessage({type, ...})` with t
 - YouTube's `<video>` plays from a `blob:` URL, so a canvas can read its pixels: useful for checking what a video actually drew.
 
 ## Workflow rules
+- **Commit and push directly to `main`, not to a feature branch.** The app only loads scripts from `main` and CI builds from it, so work on a branch never reaches the phone. No pull requests.
 - **Most fixes belong in `Scripts/`.** Script changes are hot-reloaded without a rebuild. **Always bump `Scripts/version.txt` when changing any script.** The user pushes to `main` and relaunches (scripts are fetched by commit SHA, so there's no raw-file cache wait). Native changes trigger a CI build and need a Sideloadly reinstall.
 - Keep scripts plain ES2017-ish JS with no build step: an idempotency guard (`window.__bytXxx`), try/catch around risky code, logging through `__bytLog` with a `[name]` prefix.
 - Comments explain why, not which version changed what; that history is in git.
