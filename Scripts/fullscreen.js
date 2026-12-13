@@ -189,21 +189,51 @@
       ' | branch ' + stackInfo(branch) + (branch.classList.contains('byt-fs-popup') ? ' [byt-fs-popup]' : '') +
       ' | under ' + (branch.parentElement ? stackInfo(branch.parentElement) : 'none'));
   }
+  function btnLabel(b) {
+    return (b.getAttribute('aria-label') || b.getAttribute('title') || (b.textContent || '').trim()).slice(0, 40);
+  }
   function probeOverlap(when) {
     if (!fsEl) return;
     try {
       const seen = [];
       const W = innerWidth, H = innerHeight;
-      for (let i = 1; i <= 6; i++) {
-        for (let j = 1; j <= 4; j++) {
-          const x = W * i / 7, y = H * j / 5;
+      // v44: denser grid that reaches the edges (v43's stopped at 6/7 of the width and missed
+      // the menu dots at the right edge).
+      const xs = [8, 24, 40, W * 0.2, W * 0.4, W * 0.6, W * 0.8, W - 40, W - 24, W - 8];
+      for (let i = 0; i < xs.length; i++) {
+        for (let j = 1; j <= 9; j++) {
+          const x = xs[i], y = H * j / 10;
           const hit = document.elementFromPoint(x, y);
           if (!hit || fsEl.contains(hit) || seen.indexOf(hit) >= 0) continue;
           seen.push(hit);
           if (seen.length <= 5) reportIntruder(hit, x, y, when);
         }
       }
-      log('probe ' + when + ': ' + (seen.length ? seen.length + ' element(s) over the player' : 'player on top everywhere'));
+      // Every on-screen button: is it actually the topmost thing at its own centre? One outside
+      // the player that is, sits over the video. Menu-looking ones inside the player are listed
+      // too, in case the dots belong to a panel inside the player container.
+      const btns = document.querySelectorAll('button, [role="button"]');
+      let outside = 0, inside = 0;
+      for (let k = 0; k < btns.length; k++) {
+        const bt = btns[k];
+        const r = bt.getBoundingClientRect();
+        if (r.width < 4 || r.height < 4 || r.right <= 0 || r.bottom <= 0 || r.left >= W || r.top >= H) continue;
+        const cx = Math.min(Math.max(r.left + r.width / 2, 1), W - 1), cy = Math.min(Math.max(r.top + r.height / 2, 1), H - 1);
+        const hit = document.elementFromPoint(cx, cy);
+        if (!hit || !(hit === bt || bt.contains(hit))) continue;
+        const box = Math.round(r.left) + ',' + Math.round(r.top) + ' ' + Math.round(r.width) + 'x' + Math.round(r.height);
+        if (!fsEl.contains(bt)) {
+          if (++outside <= 5) { log('button over player "' + btnLabel(bt) + '" at ' + box); reportIntruder(bt, cx, cy, when + ', button'); }
+        } else if (/menu|action|more/i.test(btnLabel(bt) + ' ' + (bt.className || '')) && !bt.closest(CONTROLS)) {
+          if (++inside <= 5) {
+            const up = [];
+            for (let n = bt; n && n !== fsEl && up.length < 6; n = n.parentElement) up.push(describe(n));
+            log('menu-like button INSIDE player, outside controls "' + btnLabel(bt) + '" at ' + box + ': ' + up.join(' < '));
+          }
+        }
+      }
+      log('probe ' + when + ': ' + seen.length + ' grid hit(s) and ' + outside + ' button(s) over the player, ' +
+        inside + ' menu-like button(s) in the player outside its controls');
     } catch (e) { log('probe failed: ' + e); }
   }
   function startProbe() {
@@ -381,9 +411,20 @@
     if (e.touches.length !== 1) return;
     const target = e.target;
     startTarget = target;
-    // v43 diagnostic: a tap in fullscreen that lands on page content instead of the player or a menu
-    if (fsEl && target && target.nodeType === 1 && !fsEl.contains(target) && !target.closest(SHEETS)) {
-      try { reportIntruder(target, e.touches[0].clientX, e.touches[0].clientY, 'tap'); } catch (err) { /* ignore */ }
+    // v44 diagnostic: log every tap in fullscreen (v43 skipped anything with "menu" in its class,
+    // which included the card's menu button we were looking for).
+    if (fsEl && target && target.nodeType === 1) {
+      try {
+        const tx = e.touches[0].clientX, ty = e.touches[0].clientY;
+        if (fsEl.contains(target)) {
+          const up = [];
+          for (let n = target; n && n !== fsEl && up.length < 5; n = n.parentElement) up.push(describe(n));
+          log('tap in player at ' + Math.round(tx) + ',' + Math.round(ty) + ': ' + up.join(' < '));
+        } else {
+          reportIntruder(target, tx, ty, 'tap');
+          probeOverlap('on tap outside player');
+        }
+      } catch (err) { /* ignore */ }
     }
     startPlayer = target && target.closest ? (target.closest(CONTAINERS) || target.closest(PLAYER)) : null;
     // The panel was closed some other way (e.g. a tap): forget it, or the next swipe down is eaten.
