@@ -168,6 +168,52 @@
     });
   }
 
+  // ---- v43 diagnostic: page content showing over the fullscreen player. Once seen: the menu
+  // dots of the watch page's recommended cards sat on top of the video and opened their menu
+  // when tapped. Samples a grid of points and logs anything on top that isn't the player,
+  // with the stacking info (position/z-index) of the branch that put it there.
+  let probeTimers = [];
+  function stackInfo(el) {
+    const cs = getComputedStyle(el);
+    return describe(el) + ' {pos=' + cs.position + ' z=' + cs.zIndex +
+      (cs.transform !== 'none' ? ' transform' : '') + (cs.willChange !== 'auto' ? ' will-change=' + cs.willChange : '') +
+      (parseFloat(cs.opacity) < 1 ? ' opacity=' + cs.opacity : '') + (cs.isolation === 'isolate' ? ' isolate' : '') + '}';
+  }
+  function reportIntruder(hit, x, y, when) {
+    // The branch point: the outermost ancestor of the hit that is not an ancestor of the player.
+    let branch = hit;
+    while (branch.parentElement && !branch.parentElement.contains(fsEl)) branch = branch.parentElement;
+    const chain = [];
+    for (let n = hit; n && chain.length < 4; n = n.parentElement) { chain.push(describe(n)); if (n === branch) break; }
+    log('OVER PLAYER (' + when + ') at ' + Math.round(x) + ',' + Math.round(y) + ': ' + chain.join(' < ') +
+      ' | branch ' + stackInfo(branch) + (branch.classList.contains('byt-fs-popup') ? ' [byt-fs-popup]' : '') +
+      ' | under ' + (branch.parentElement ? stackInfo(branch.parentElement) : 'none'));
+  }
+  function probeOverlap(when) {
+    if (!fsEl) return;
+    try {
+      const seen = [];
+      const W = innerWidth, H = innerHeight;
+      for (let i = 1; i <= 6; i++) {
+        for (let j = 1; j <= 4; j++) {
+          const x = W * i / 7, y = H * j / 5;
+          const hit = document.elementFromPoint(x, y);
+          if (!hit || fsEl.contains(hit) || seen.indexOf(hit) >= 0) continue;
+          seen.push(hit);
+          if (seen.length <= 5) reportIntruder(hit, x, y, when);
+        }
+      }
+      log('probe ' + when + ': ' + (seen.length ? seen.length + ' element(s) over the player' : 'player on top everywhere'));
+    } catch (e) { log('probe failed: ' + e); }
+  }
+  function startProbe() {
+    stopProbe();
+    [1000, 3000].forEach(function (ms) {
+      probeTimers.push(setTimeout(function () { probeOverlap(ms + 'ms after enter'); }, ms));
+    });
+  }
+  function stopProbe() { probeTimers.forEach(clearTimeout); probeTimers = []; }
+
   function enter(requested) {
     // v32: right after a swipe-down exit, YouTube's own handler for the same swipe saw "not
     // fullscreen" and toggled it back on (the video rotated to portrait and straight back).
@@ -197,12 +243,19 @@
     log('enter requested=' + describe(requested) + ' target=' + describe(target) + ' aspect=' + aspect.toFixed(2));
     watchBody(true);
     fire(reqEl);
+    startProbe();
   }
 
   function exit(reason) {
     if (!fsEl) return;
     log('exit because: ' + (reason || 'unknown'));
     watchBody(false);
+    stopProbe();
+    // v43: the mark used to stay forever, lifting that element above the player in every
+    // later fullscreen.
+    const marked = document.querySelectorAll('.byt-fs-popup');
+    marked.forEach(function (n) { n.classList.remove('byt-fs-popup'); });
+    if (marked.length) log('cleared ' + marked.length + ' popup mark(s)');
     const el = reqEl || fsEl;
     fsEl.classList.remove('byt-fs');
     fsEl = null;
@@ -328,6 +381,10 @@
     if (e.touches.length !== 1) return;
     const target = e.target;
     startTarget = target;
+    // v43 diagnostic: a tap in fullscreen that lands on page content instead of the player or a menu
+    if (fsEl && target && target.nodeType === 1 && !fsEl.contains(target) && !target.closest(SHEETS)) {
+      try { reportIntruder(target, e.touches[0].clientX, e.touches[0].clientY, 'tap'); } catch (err) { /* ignore */ }
+    }
     startPlayer = target && target.closest ? (target.closest(CONTAINERS) || target.closest(PLAYER)) : null;
     // The panel was closed some other way (e.g. a tap): forget it, or the next swipe down is eaten.
     if (relatedOpen && fsEl) { try { if (!relatedPanelVisible()) relatedOpen = false; } catch (err) { /* ignore */ } }
