@@ -11,7 +11,7 @@ BetterYT is a personal, sideloaded iOS app that wraps m.youtube.com in a WKWebVi
 
 ## Layout
 - `App/BrowserViewController.swift`: WKWebView host (Safari UA for Google sign-in, navigation policy, fullscreen/orientation, theme, debug-overlay gesture, `byt` message handler).
-- `App/ScriptLoader.swift`: loads `Scripts/` from `raw.githubusercontent.com/laggED5443/better_yt/main/Scripts/`, falling back to the cached copy, then the bundled one.
+- `App/ScriptLoader.swift`: looks up main's latest commit SHA via the GitHub API and loads `Scripts/` from `raw.githubusercontent.com/laggED5443/better_yt/<sha>/Scripts/` (a fresh URL, so no raw CDN lag); falls back to `/main/` (cached up to 5 min), then the cached copy, then the bundled one.
 - `App/DebugOverlay.swift`, `App/AppDelegate.swift` (includes `betteryt://` deep links), `App/ContentRules.json` (ad blocking layer 1: network blocklist).
 - `Scripts/`, injected at document start into the main frame, in this order:
   - `bridge.js`: console → native logging (`__bytLog`, `__bytSend`), and system theme sync via the `PREF` cookie plus a reload.
@@ -35,7 +35,7 @@ One handler: `window.webkit.messageHandlers.byt.postMessage({type, ...})` with t
 - YouTube's `<video>` plays from a `blob:` URL, so a canvas can read its pixels: useful for checking what a video actually drew.
 
 ## Workflow rules
-- **Most fixes belong in `Scripts/`.** Script changes are hot-reloaded without a rebuild. **Always bump `Scripts/version.txt` when changing any script.** The user pushes to `main`, waits about 5 minutes for the raw-file cache, and relaunches. Native changes trigger a CI build and need a Sideloadly reinstall.
+- **Most fixes belong in `Scripts/`.** Script changes are hot-reloaded without a rebuild. **Always bump `Scripts/version.txt` when changing any script.** The user pushes to `main` and relaunches (scripts are fetched by commit SHA, so there's no raw-file cache wait). Native changes trigger a CI build and need a Sideloadly reinstall.
 - Keep scripts plain ES2017-ish JS with no build step: an idempotency guard (`window.__bytXxx`), try/catch around risky code, logging through `__bytLog` with a `[name]` prefix.
 - Before every script push, load Node (`. ~/.nvm/nvm.sh`) and run `node --check` on each file in `Scripts/`; a syntax error silently disables that whole script on the phone.
 - Diagnosis happens on the phone: ask the user to open the debug overlay (three-finger tap) and copy the log.

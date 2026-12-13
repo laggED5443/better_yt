@@ -10,8 +10,14 @@ struct LoadedScripts {
 
 /// Resolves the injected scripts: live from GitHub -> last cached copy -> copy bundled in the app.
 /// Fixing a script = edit Scripts/*.js, bump Scripts/version.txt, push, relaunch the app.
+///
+/// raw.githubusercontent.com caches each path for ~5 minutes (query strings don't bust it), so
+/// `/main/Scripts/...` lags behind a push. We ask the GitHub API for main's current commit SHA and
+/// fetch `/<sha>/Scripts/...` instead: a URL nobody has requested yet, so it is never stale.
+/// If the API call fails (offline, rate limit of 60/hour), we fall back to `/main/`.
 final class ScriptLoader {
-    static let remoteBase = URL(string: "https://raw.githubusercontent.com/laggED5443/better_yt/main/Scripts/")!
+    private static let rawRoot = "https://raw.githubusercontent.com/laggED5443/better_yt/"
+    private static let latestCommitURL = URL(string: "https://api.github.com/repos/laggED5443/better_yt/commits/main")!
     private static let files = ["bridge.js", "adblock.js", "fullscreen.js", "version.txt"]
     private static let bundledKey = "useBundledScripts"
 
@@ -69,14 +75,41 @@ final class ScriptLoader {
         return out
     }
 
+    /// main's current commit SHA, or nil if the API can't be reached or answers oddly.
+    private func latestSHA() async -> String? {
+        var request = URLRequest(url: Self.latestCommitURL)
+        request.setValue("application/vnd.github.sha", forHTTPHeaderField: "Accept")
+        request.setValue("BetterYT", forHTTPHeaderField: "User-Agent")
+        do {
+            let (data, response) = try await session.data(for: request)
+            let status = (response as? HTTPURLResponse)?.statusCode ?? -1
+            guard status == 200, let text = String(data: data, encoding: .utf8) else {
+                DebugLog.shared.add("commit SHA lookup failed: HTTP \(status)")
+                return nil
+            }
+            let sha = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            let isHex = sha.count == 40 && sha.allSatisfy { $0.isHexDigit }
+            if !isHex { DebugLog.shared.add("commit SHA lookup returned unexpected text") }
+            return isHex ? sha : nil
+        } catch {
+            DebugLog.shared.add("commit SHA lookup failed: \(error.localizedDescription)")
+            return nil
+        }
+    }
+
     private func fetchRemote() async -> [String: String]? {
         let stamp = String(Int(Date().timeIntervalSince1970))
         let session = self.session
+        let sha = await latestSHA()
+        let ref = sha ?? "main"
+        let refLabel = sha.map { String($0.prefix(7)) } ?? "main (may be up to 5 min stale)"
+        DebugLog.shared.add("fetching scripts at \(refLabel)")
+        let base = URL(string: Self.rawRoot + ref + "/Scripts/")!
         do {
             return try await withThrowingTaskGroup(of: (String, String).self) { group in
                 for name in Self.files {
                     group.addTask {
-                        var comps = URLComponents(url: Self.remoteBase.appendingPathComponent(name),
+                        var comps = URLComponents(url: base.appendingPathComponent(name),
                                                   resolvingAgainstBaseURL: false)!
                         comps.queryItems = [URLQueryItem(name: "t", value: stamp)]
                         let (data, response) = try await session.data(from: comps.url!)
