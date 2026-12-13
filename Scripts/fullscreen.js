@@ -406,6 +406,71 @@
   window.addEventListener('popstate', updateWatchClass);
   updateWatchClass();
 
+  // ---- v51 diagnostic: on the portrait watch page, scrolling up from the very top of the
+  // recommended list briefly paints the title, comments and cards over the black top bar (not
+  // over its logo/search icons) for about a second; Safari doesn't. For 1.5 s after a touch
+  // that starts at the top, sample what is on top in the middle of the bar and log changes.
+  const tlog = function (msg) { (window.__bytLog || console.log)('[topbar] ' + msg); };
+  function scrollerOf(el) {
+    for (let n = el; n && n !== document.body && n !== document.documentElement; n = n.parentElement) {
+      if (n.scrollHeight > n.clientHeight + 1) {
+        const oy = getComputedStyle(n).overflowY;
+        if (oy === 'auto' || oy === 'scroll') return n;
+      }
+    }
+    return null;
+  }
+  function chainOf(el, depth) {
+    const out = [];
+    for (let n = el; n && out.length < depth; n = n.parentElement) out.push(describe(n));
+    return out.join(' < ');
+  }
+  function styleOf(el) {
+    const cs = getComputedStyle(el), r = el.getBoundingClientRect();
+    return describe(el) + ' @' + Math.round(r.top) + ' h' + Math.round(r.height) + ' {pos=' + cs.position + ' z=' + cs.zIndex +
+      (cs.transform !== 'none' ? ' transform=' + cs.transform : '') + ' bg=' + cs.backgroundColor +
+      (parseFloat(cs.opacity) < 1 ? ' opacity=' + cs.opacity : '') + '}';
+  }
+  let topbarRun = 0;
+  document.addEventListener('touchstart', function (e) {
+    try {
+      if (fsEl || location.pathname !== '/watch' || e.touches.length !== 1) return;
+      const scroller = scrollerOf(e.target);
+      const top = scroller ? scroller.scrollTop : window.scrollY;
+      if (top > 2) return;
+      const run = ++topbarRun;
+      const x = innerWidth / 2, y = 8;
+      const first = document.elementFromPoint(x, y);
+      if (!first) return;
+      // the bar: the outermost ancestor of that point's element that is still bar-sized
+      let bar = first;
+      for (let n = first.parentElement; n && n !== document.body; n = n.parentElement) {
+        const r = n.getBoundingClientRect();
+        if (r.height > 140 || r.width < innerWidth - 2) break;
+        bar = n;
+      }
+      tlog('touch at top (scroller=' + (scroller ? describe(scroller) : 'window') + ' scrollY=' + Math.round(scrollY) +
+        ') bar ' + styleOf(bar) + ' | at ' + Math.round(x) + ',' + y + ': ' + chainOf(first, 3));
+      let last = describe(first), changes = 0;
+      const t0 = Date.now();
+      const tick = function () {
+        if (run !== topbarRun || Date.now() - t0 > 1500) return;
+        const hit = document.elementFromPoint(x, y);
+        const d = hit ? describe(hit) : 'none';
+        if (d !== last && changes < 8) {
+          changes++;
+          last = d;
+          const sc = scrollerOf(hit || document.body);
+          tlog('+' + (Date.now() - t0) + 'ms at ' + Math.round(x) + ',' + y + ': ' + (hit ? chainOf(hit, 4) : 'none') +
+            (hit && bar.contains(hit) ? ' (bar)' : ' (NOT bar)') + ' scrollY=' + Math.round(scrollY) +
+            (scroller ? ' list.scrollTop=' + Math.round(scroller.scrollTop) : '') + ' | bar ' + styleOf(bar));
+        }
+        setTimeout(tick, 50);
+      };
+      setTimeout(tick, 50);
+    } catch (err) { tlog('failed: ' + err); }
+  }, { passive: true, capture: true });
+
   // ---- Shorts black flash (v33). m.youtube plays every Short in the same <video>. On a swipe
   // it loads the next one and hides its thumbnail as soon as the video reports "playing", but
   // iOS draws the first frame ~200ms later, so the player's black background shows in between
