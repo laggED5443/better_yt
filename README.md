@@ -6,6 +6,7 @@ A personal iOS app that plays YouTube (m.youtube.com) without ads.
 - **YouTube's own player in fullscreen**: caption language, quality, speed and chapters all keep working, instead of Apple's stripped-down native player taking over.
 - **Forced landscape** in fullscreen, even with rotation lock on. Vertical videos stay in portrait.
 - Swipe up on the player to go fullscreen, swipe down to exit.
+- The page runs to the bottom of the screen, with YouTube's tab bar as a rounded bar floating above the home indicator.
 
 This app is for personal use only and is sideloaded. It is not on the App Store.
 
@@ -66,6 +67,7 @@ Where to look in `adblock.js`:
 Where to look in `fullscreen.js`:
 - **Fullscreen opens Apple's player again**: YouTube started calling some other fullscreen method. The overlay logs `[fullscreen] enter ...` when the fake fullscreen takes over. If that line is missing, YouTube used a different method.
 - **The video doesn't fill the screen, or the controls look wrong**: adjust the CSS block at the top of the file.
+- **The tab bar is flat again, or a strip shows under it**: YouTube renamed `ytm-pivot-bar-renderer`. Update the "Floating tab bar" CSS.
 
 ## Opening YouTube links from other apps
 

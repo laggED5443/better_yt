@@ -412,6 +412,50 @@
   window.addEventListener('popstate', updateWatchClass);
   updateWatchClass();
 
+  // ---- Floating tab bar. The app's web view runs under the home indicator, so instead of a
+  // flat bar with an empty strip below it, YouTube's Home/Shorts/Subscriptions/You bar becomes
+  // a rounded pill floating just above the indicator, with the page visible around and behind it.
+  // --byt-safe-bottom is the home-indicator height from the app; until it arrives (or in an
+  // older build) the CSS falls back to env(), which is 0 without viewport-fit=cover.
+  const safeStyle = document.createElement('style');
+  window.__bytSetSafeBottom = function (px) {
+    try {
+      px = Number(px) || 0;
+      // 0 can mean "not in a window yet"; keep the last real value rather than drop to 0.
+      if (px <= 0 && safeStyle.textContent) return;
+      safeStyle.textContent = ':root { --byt-safe-bottom: ' + px + 'px; }';
+    } catch (err) { log('setSafeBottom failed', err && err.message); }
+  };
+  if (window.__BYT_SAFE_BOTTOM > 0) window.__bytSetSafeBottom(window.__BYT_SAFE_BOTTOM);
+  (document.head || document.documentElement).appendChild(safeStyle);
+  style.textContent += `
+    ytm-pivot-bar-renderer {
+      position: fixed !important;
+      left: 12px !important; right: 12px !important; width: auto !important;
+      bottom: calc(var(--byt-safe-bottom, env(safe-area-inset-bottom, 0px)) + 4px) !important;
+      padding-bottom: 0 !important; margin: 0 !important;
+      border: 0.5px solid rgba(0, 0, 0, 0.08) !important; border-radius: 26px !important;
+      overflow: hidden !important;
+      background: rgba(255, 255, 255, 0.82) !important;
+      -webkit-backdrop-filter: saturate(180%) blur(20px); backdrop-filter: saturate(180%) blur(20px);
+      box-shadow: 0 4px 18px rgba(0, 0, 0, 0.18) !important; }
+    ytm-pivot-bar-renderer ytm-pivot-bar-item-renderer,
+    ytm-pivot-bar-renderer .pivot-bar-item-tab { background: transparent !important; }
+    @media (prefers-color-scheme: dark) {
+      ytm-pivot-bar-renderer {
+        background: rgba(39, 39, 39, 0.82) !important;
+        border-color: rgba(255, 255, 255, 0.1) !important;
+        box-shadow: 0 4px 18px rgba(0, 0, 0, 0.5) !important; }
+    }
+    /* Room below the last feed item so it can scroll clear of the floating bar. */
+    html:not(.byt-watch):not(.byt-shorts):not(.byt-fs-active) body::after {
+      content: ''; display: block; height: calc(var(--byt-safe-bottom, env(safe-area-inset-bottom, 0px)) + 16px); }
+    /* Sheets (comments, three-dot menus) now reach the screen bottom: keep their last row
+       out from under the home indicator. */
+    :is(bottom-sheet-container, .bottom-sheet-container) {
+      padding-bottom: var(--byt-safe-bottom, env(safe-area-inset-bottom, 0px)) !important; }
+  `;
+
   // ---- Shorts black flash. On a swipe m.youtube loads the next Short and hides its thumbnail
   // as soon as the video reports "playing", but iOS draws the first frame ~200ms later, so the
   // player's black background shows in between (thumbnail -> black -> video). (A <video poster>

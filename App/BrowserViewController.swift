@@ -60,9 +60,11 @@ final class BrowserViewController: UIViewController {
         view.addSubview(webView)
 
         let safe = view.safeAreaLayoutGuide
+        // The page runs under the home indicator: the scripts float YouTube's tab bar above it
+        // (using the inset passed in as --byt-safe-bottom), so there's no empty strip below the bar.
         normalConstraints = [
             webView.topAnchor.constraint(equalTo: safe.topAnchor),
-            webView.bottomAnchor.constraint(equalTo: safe.bottomAnchor),
+            webView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
             webView.leadingAnchor.constraint(equalTo: safe.leadingAnchor),
             webView.trailingAnchor.constraint(equalTo: safe.trailingAnchor),
         ]
@@ -127,11 +129,28 @@ final class BrowserViewController: UIViewController {
         ucc.removeAllUserScripts()
         let label = "\(scripts.version) (\(scripts.source))"
         let header = "window.__BYT_VERSION = \(jsLiteral(label));\n"
+            + "window.__BYT_SAFE_BOTTOM = \(safeBottom);\n"
         for source in [header + scripts.bridge, scripts.adblock, scripts.fullscreen] {
             ucc.addUserScript(WKUserScript(source: source, injectionTime: .atDocumentStart,
                                            forMainFrameOnly: true, in: .page))
         }
         DebugLog.shared.add("scripts installed: version \(label)")
+    }
+
+    /// Height of the home-indicator area, which the page now extends under.
+    private var safeBottom: Int {
+        Int((view.window?.safeAreaInsets.bottom ?? view.safeAreaInsets.bottom).rounded())
+    }
+
+    override func viewSafeAreaInsetsDidChange() {
+        super.viewSafeAreaInsetsDidChange()
+        pushSafeBottom()
+    }
+
+    private func pushSafeBottom() {
+        guard webView != nil else { return }
+        webView.evaluateJavaScript("window.__bytSetSafeBottom && window.__bytSetSafeBottom(\(safeBottom))",
+                                   completionHandler: nil)
     }
 
     private func reloadScripts() {
@@ -276,6 +295,8 @@ extension BrowserViewController: WKNavigationDelegate, WKUIDelegate {
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         refresh.endRefreshing()
+        // The scripts may have been installed before the view was in a window (inset 0 then).
+        pushSafeBottom()
     }
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
