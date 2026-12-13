@@ -406,66 +406,72 @@
   window.addEventListener('popstate', updateWatchClass);
   updateWatchClass();
 
-  // ---- v51 diagnostic: on the portrait watch page, scrolling up from the very top of the
-  // recommended list briefly paints the title, comments and cards over the black top bar (not
-  // over its logo/search icons) for about a second; Safari doesn't. For 1.5 s after a touch
-  // that starts at the top, sample what is on top in the middle of the bar and log changes.
+  // ---- v52 diagnostic: on the portrait watch page, scrolling up from the very top of the
+  // recommended list briefly shows the title, comments and cards where the black top bar is
+  // (its logo and search icons stay) for about a second; Safari doesn't. v51's hit test saw
+  // straight through the bar (it likely ignores pointer events). Here the bar's elements are
+  // found directly and, for 1.5 s after a touch that starts at the top, each change to them
+  // is logged, plus how often scroll events and animation frames ran (is the page's JS late?).
   const tlog = function (msg) { (window.__bytLog || console.log)('[topbar] ' + msg); };
-  function scrollerOf(el) {
-    for (let n = el; n && n !== document.body && n !== document.documentElement; n = n.parentElement) {
-      if (n.scrollHeight > n.clientHeight + 1) {
-        const oy = getComputedStyle(n).overflowY;
-        if (oy === 'auto' || oy === 'scroll') return n;
-      }
-    }
-    return null;
-  }
-  function chainOf(el, depth) {
-    const out = [];
-    for (let n = el; n && out.length < depth; n = n.parentElement) out.push(describe(n));
-    return out.join(' < ');
-  }
-  function styleOf(el) {
+  function barState(el) {
     const cs = getComputedStyle(el), r = el.getBoundingClientRect();
-    return describe(el) + ' @' + Math.round(r.top) + ' h' + Math.round(r.height) + ' {pos=' + cs.position + ' z=' + cs.zIndex +
-      (cs.transform !== 'none' ? ' transform=' + cs.transform : '') + ' bg=' + cs.backgroundColor +
-      (parseFloat(cs.opacity) < 1 ? ' opacity=' + cs.opacity : '') + '}';
+    return 'top=' + Math.round(r.top) + ' h=' + Math.round(r.height) + ' pos=' + cs.position + ' z=' + cs.zIndex +
+      ' bg=' + cs.backgroundColor + (cs.backgroundImage !== 'none' ? ' bgimg' : '') +
+      (cs.transform !== 'none' ? ' transform=' + cs.transform : '') + (parseFloat(cs.opacity) < 1 ? ' opacity=' + cs.opacity : '') +
+      (cs.visibility !== 'visible' ? ' vis=' + cs.visibility : '') + (cs.display === 'none' ? ' display=none' : '') +
+      ' class=' + (typeof el.className === 'string' ? el.className : '').slice(0, 100);
+  }
+  function findBarParts() {
+    const out = [];
+    const named = document.querySelectorAll('ytm-mobile-topbar-renderer, header, .mobile-topbar-header, #header-bar, ' +
+      '[class*="topbar" i], [class*="ambient" i]');
+    for (let i = 0; i < named.length && out.length < 6; i++) {
+      const r = named[i].getBoundingClientRect();
+      if (r.width > 100 && r.height <= 400 && r.top < 80 && r.bottom > -80) out.push(named[i]);
+    }
+    // anything else fixed or sticky at the top of the screen
+    const all = document.body ? document.body.getElementsByTagName('*') : [];
+    for (let i = 0; i < all.length && out.length < 8; i++) {
+      const el = all[i];
+      if (out.indexOf(el) >= 0) continue;
+      const r = el.getBoundingClientRect();
+      if (r.width < 100 || r.top > 60 || r.bottom < 0 || r.height > 200) continue;
+      const pos = getComputedStyle(el).position;
+      if (pos === 'fixed' || pos === 'sticky') out.push(el);
+    }
+    return out;
   }
   let topbarRun = 0;
   document.addEventListener('touchstart', function (e) {
     try {
-      if (fsEl || location.pathname !== '/watch' || e.touches.length !== 1) return;
-      const scroller = scrollerOf(e.target);
-      const top = scroller ? scroller.scrollTop : window.scrollY;
-      if (top > 2) return;
+      if (fsEl || location.pathname !== '/watch' || e.touches.length !== 1 || window.scrollY > 2) return;
       const run = ++topbarRun;
-      const x = innerWidth / 2, y = 8;
-      const first = document.elementFromPoint(x, y);
-      if (!first) return;
-      // the bar: the outermost ancestor of that point's element that is still bar-sized
-      let bar = first;
-      for (let n = first.parentElement; n && n !== document.body; n = n.parentElement) {
-        const r = n.getBoundingClientRect();
-        if (r.height > 140 || r.width < innerWidth - 2) break;
-        bar = n;
-      }
-      tlog('touch at top (scroller=' + (scroller ? describe(scroller) : 'window') + ' scrollY=' + Math.round(scrollY) +
-        ') bar ' + styleOf(bar) + ' | at ' + Math.round(x) + ',' + y + ': ' + chainOf(first, 3));
-      let last = describe(first), changes = 0;
-      const t0 = Date.now();
+      const parts = findBarParts();
+      const last = parts.map(barState);
+      tlog('touch at top: ' + parts.length + ' bar part(s)');
+      parts.forEach(function (el, i) { tlog('part ' + i + ' ' + describe(el) + ': ' + last[i]); });
+      let scrolls = 0, frames = 0, maxGap = 0, lastFrame = performance.now(), changes = 0;
+      const onScroll = function () { scrolls++; };
+      window.addEventListener('scroll', onScroll, { passive: true });
+      const frame = function (t) {
+        if (run !== topbarRun) return;
+        frames++;
+        maxGap = Math.max(maxGap, t - lastFrame);
+        lastFrame = t;
+        if (performance.now() - t0 < 1500) requestAnimationFrame(frame);
+      };
+      const t0 = performance.now();
+      requestAnimationFrame(frame);
       const tick = function () {
-        if (run !== topbarRun || Date.now() - t0 > 1500) return;
-        const hit = document.elementFromPoint(x, y);
-        const d = hit ? describe(hit) : 'none';
-        if (d !== last && changes < 8) {
-          changes++;
-          last = d;
-          const sc = scrollerOf(hit || document.body);
-          tlog('+' + (Date.now() - t0) + 'ms at ' + Math.round(x) + ',' + y + ': ' + (hit ? chainOf(hit, 4) : 'none') +
-            (hit && bar.contains(hit) ? ' (bar)' : ' (NOT bar)') + ' scrollY=' + Math.round(scrollY) +
-            (scroller ? ' list.scrollTop=' + Math.round(scroller.scrollTop) : '') + ' | bar ' + styleOf(bar));
-        }
-        setTimeout(tick, 50);
+        if (run !== topbarRun) { window.removeEventListener('scroll', onScroll); return; }
+        const ms = Math.round(performance.now() - t0);
+        parts.forEach(function (el, i) {
+          const st = barState(el);
+          if (st !== last[i] && changes < 12) { changes++; last[i] = st; tlog('+' + ms + 'ms scrollY=' + Math.round(scrollY) + ' part ' + i + ': ' + st); }
+        });
+        if (ms < 1500) { setTimeout(tick, 50); return; }
+        window.removeEventListener('scroll', onScroll);
+        tlog('1.5 s: scrollY=' + Math.round(scrollY) + ', ' + scrolls + ' scroll events, ' + frames + ' frames, longest frame gap ' + Math.round(maxGap) + 'ms');
       };
       setTimeout(tick, 50);
     } catch (err) { tlog('failed: ' + err); }
