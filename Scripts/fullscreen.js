@@ -85,57 +85,11 @@
     for (let i = 0; i < els.length; i++) if (onTopSomewhere(els[i])) return true;
     return false;
   }
-  // Diagnostic (v46): where the candidates are, so a swipe up that shows nothing can be explained.
-  function describeRelated() {
-    return relatedCandidates().slice(0, 4).map(function (el) {
-      const r = el.getBoundingClientRect();
-      return describe(el) + ' @' + Math.round(r.left) + ',' + Math.round(r.top) + ' ' + Math.round(r.width) + 'x' + Math.round(r.height) +
-        (fsEl && fsEl.contains(el) ? ' in-player' : ' page') + (onTopSomewhere(el) ? ' on-top' : ' hidden');
-    }).join('; ') || 'none on screen';
-  }
-
-  // ---- v47 diagnostic: what YouTube does when "More videos" opens in fullscreen. After a
-  // swipe up on a scrolled-down watch page it shows a dark backdrop
-  // (player-controls-background.fullscreen-recs-expanded) with nothing in it, while the page's
-  // own watch-next list sits behind the player, far above the screen.
-  function boxOf(el) {
-    const r = el.getBoundingClientRect();
-    const cs = getComputedStyle(el);
-    return describe(el) + ' @' + Math.round(r.left) + ',' + Math.round(r.top) + ' ' + Math.round(r.width) + 'x' + Math.round(r.height) +
-      (fsEl && fsEl.contains(el) ? ' in-player' : ' page') + ' {pos=' + cs.position + ' z=' + cs.zIndex +
-      (cs.transform !== 'none' ? ' transform=' + cs.transform : '') + (cs.display === 'none' ? ' display=none' : '') +
-      (cs.visibility !== 'visible' ? ' vis=' + cs.visibility : '') + (parseFloat(cs.opacity) < 1 ? ' opacity=' + cs.opacity : '') +
-      (el.scrollTop ? ' scrollTop=' + Math.round(el.scrollTop) : '') + (cs.overflowY !== 'visible' ? ' overflowY=' + cs.overflowY : '') + '}';
-  }
-  // Class names YouTube adds while fullscreen that mention recs/related/watch-next.
-  let recsClassLogs = 0;
-  const recsClassObserver = new MutationObserver(function (records) {
-    let toggled = false;
-    records.forEach(function (r) {
-      if (r.target.nodeType !== 1) return;
-      const before = (r.oldValue || '').split(/\s+/);
-      const now = (typeof r.target.className === 'string' ? r.target.className : '').split(/\s+/);
-      const added = now.filter(function (c) { return c && before.indexOf(c) < 0 && /recs|related|watch-?next/i.test(c); });
-      const removed = before.filter(function (c) { return c && now.indexOf(c) < 0 && /recs|related|watch-?next/i.test(c); });
-      if (!added.length && !removed.length) return;
-      if (added.concat(removed).indexOf('fullscreen-recs-expanded') >= 0) toggled = true;
-      if (recsClassLogs >= 15) return;
-      recsClassLogs++;
-      log('class change on ' + describe(r.target) + (added.length ? ' +' + added.join(' +') : '') + (removed.length ? ' -' + removed.join(' -') : ''));
-    });
-    if (toggled) syncMore();
-  });
-  function watchRecsClasses(on) {
-    if (on) { recsClassLogs = 0; recsClassObserver.observe(document.documentElement, { subtree: true, attributes: true, attributeFilter: ['class'], attributeOldValue: true }); }
-    else recsClassObserver.disconnect();
-  }
-
   // ---- v49: YouTube's "More videos" panel (a horizontal carousel inside the player) opens on a
   // swipe up: it marks the player background fullscreen-recs-expanded. Our CSS hides the action
   // bar wrapper (player-fullscreen-controls, found by climbing up from the like button) and
-  // the More videos button wrapper; the carousel seems to live in one of them, so while the
-  // panel is open those hides are switched off (html.byt-more-open; the name avoids "recs" so
-  // the observer above doesn't log our own change).
+  // the More videos button wrapper, and the carousel lives in one of them, so while the panel
+  // is open those hides are switched off (html.byt-more-open).
   function moreIsOpen() { return !!(fsEl && fsEl.querySelector('.fullscreen-recs-expanded')); }
   function syncMore() {
     const open = moreIsOpen();
@@ -143,25 +97,12 @@
     if (open === root.classList.contains('byt-more-open')) return;
     root.classList.toggle('byt-more-open', open);
     log('More videos ' + (open ? 'opened' : 'closed') + ' by YouTube');
-    if (open) setTimeout(function () { if (moreIsOpen()) dumpPanel(); }, 600);
   }
-  // Diagnostic: what's inside the player that could be the carousel, now that it's unhidden.
-  function dumpPanel() {
-    try {
-      const sel = '.byt-hidden, .fullscreen-watch-next-entrypoint-wrapper, ytm-fullscreen-related-videos-entry-point-view-model, ' +
-        '[class*="carousel" i], [class*="shelf" i], [class*="related" i], [class*="RelatedVideos"], [class*="watch-next" i], [class*="WatchNext"]';
-      const els = fsEl.querySelectorAll(sel);
-      let n = 0;
-      for (let i = 0; i < els.length && n < 10; i++) {
-        const r = els[i].getBoundingClientRect();
-        if (!r.width && !r.height) continue;
-        n++;
-        log('panel el: ' + boxOf(els[i]) + (onTopSomewhere(els[i]) ? ' on-top' : ' covered'));
-      }
-      log('panel: ' + n + ' sized of ' + els.length + ' candidate(s) in the player');
-    } catch (e) { log('panel dump failed: ' + e); }
+  const moreObserver = new MutationObserver(syncMore);
+  function watchMore(on) {
+    if (on && fsEl) moreObserver.observe(fsEl, { subtree: true, attributes: true, attributeFilter: ['class'] });
+    else moreObserver.disconnect();
   }
-
   // ---- CSS for the fake fullscreen
   const style = document.createElement('style');
   style.textContent = `
@@ -270,75 +211,6 @@
     });
   }
 
-  // ---- v43 diagnostic: page content showing over the fullscreen player. Once seen: the menu
-  // dots of the watch page's recommended cards sat on top of the video and opened their menu
-  // when tapped. Samples a grid of points and logs anything on top that isn't the player,
-  // with the stacking info (position/z-index) of the branch that put it there.
-  let probeTimers = [];
-  function stackInfo(el) {
-    const cs = getComputedStyle(el);
-    return describe(el) + ' {pos=' + cs.position + ' z=' + cs.zIndex +
-      (cs.transform !== 'none' ? ' transform' : '') + (cs.willChange !== 'auto' ? ' will-change=' + cs.willChange : '') +
-      (parseFloat(cs.opacity) < 1 ? ' opacity=' + cs.opacity : '') + (cs.isolation === 'isolate' ? ' isolate' : '') + '}';
-  }
-  function reportIntruder(hit, x, y, when) {
-    // The branch point: the outermost ancestor of the hit that is not an ancestor of the player.
-    let branch = hit;
-    while (branch.parentElement && !branch.parentElement.contains(fsEl)) branch = branch.parentElement;
-    const chain = [];
-    for (let n = hit; n && chain.length < 4; n = n.parentElement) { chain.push(describe(n)); if (n === branch) break; }
-    log('OVER PLAYER (' + when + ') at ' + Math.round(x) + ',' + Math.round(y) + ': ' + chain.join(' < ') +
-      ' | branch ' + stackInfo(branch) + (branch.classList.contains('byt-fs-popup') ? ' [byt-fs-popup]' : '') +
-      ' | under ' + (branch.parentElement ? stackInfo(branch.parentElement) : 'none'));
-  }
-  function btnLabel(b) {
-    return (b.getAttribute('aria-label') || b.getAttribute('title') || (b.textContent || '').trim()).slice(0, 40);
-  }
-  function probeOverlap(when) {
-    if (!fsEl) return;
-    try {
-      const seen = [];
-      const W = innerWidth, H = innerHeight;
-      // v44: denser grid that reaches the edges (v43's stopped at 6/7 of the width and missed
-      // the menu dots at the right edge).
-      const xs = [8, 24, 40, W * 0.2, W * 0.4, W * 0.6, W * 0.8, W - 40, W - 24, W - 8];
-      for (let i = 0; i < xs.length; i++) {
-        for (let j = 1; j <= 9; j++) {
-          const x = xs[i], y = H * j / 10;
-          const hit = document.elementFromPoint(x, y);
-          if (!hit || fsEl.contains(hit) || seen.indexOf(hit) >= 0) continue;
-          seen.push(hit);
-          if (seen.length <= 5) reportIntruder(hit, x, y, when);
-        }
-      }
-      // Every on-screen button: is it actually the topmost thing at its own centre? One outside
-      // the player that is, sits over the video.
-      const btns = document.querySelectorAll('button, [role="button"]');
-      let outside = 0;
-      for (let k = 0; k < btns.length; k++) {
-        const bt = btns[k];
-        const r = bt.getBoundingClientRect();
-        if (r.width < 4 || r.height < 4 || r.right <= 0 || r.bottom <= 0 || r.left >= W || r.top >= H) continue;
-        const cx = Math.min(Math.max(r.left + r.width / 2, 1), W - 1), cy = Math.min(Math.max(r.top + r.height / 2, 1), H - 1);
-        const hit = document.elementFromPoint(cx, cy);
-        if (!hit || !(hit === bt || bt.contains(hit))) continue;
-        const box = Math.round(r.left) + ',' + Math.round(r.top) + ' ' + Math.round(r.width) + 'x' + Math.round(r.height);
-        if (!fsEl.contains(bt)) {
-          if (++outside <= 5) { log('button over player "' + btnLabel(bt) + '" at ' + box); reportIntruder(bt, cx, cy, when + ', button'); }
-        }
-      }
-      log('probe ' + when + ': ' + (seen.length || outside ? seen.length + ' grid hit(s) and ' + outside +
-        ' button(s) over the player' : 'player on top everywhere'));
-    } catch (e) { log('probe failed: ' + e); }
-  }
-  function startProbe() {
-    stopProbe();
-    [1000].forEach(function (ms) {
-      probeTimers.push(setTimeout(function () { probeOverlap(ms + 'ms after enter'); }, ms));
-    });
-  }
-  function stopProbe() { probeTimers.forEach(clearTimeout); probeTimers = []; }
-
   function enter(requested) {
     // v32: right after a swipe-down exit, YouTube's own handler for the same swipe saw "not
     // fullscreen" and toggled it back on (the video rotated to portrait and straight back).
@@ -365,21 +237,18 @@
     document.documentElement.classList.add('byt-fs-active');
     const aspect = videoAspect(target);
     send({ type: 'fullscreen', fs: true, landscape: aspect > 1.05 });
-    log('enter requested=' + describe(requested) + ' target=' + describe(target) + ' aspect=' + aspect.toFixed(2) +
-      ' scrollY=' + Math.round(savedScroll) + '->' + Math.round(window.scrollY));
+    log('enter requested=' + describe(requested) + ' target=' + describe(target) + ' aspect=' + aspect.toFixed(2));
     watchBody(true);
-    watchRecsClasses(true);
+    watchMore(true);
     fire(reqEl);
-    startProbe();
   }
 
   function exit(reason) {
     if (!fsEl) return;
     log('exit because: ' + (reason || 'unknown'));
     watchBody(false);
-    watchRecsClasses(false);
+    watchMore(false);
     document.documentElement.classList.remove('byt-more-open');
-    stopProbe();
     // v43: the mark used to stay forever, lifting that element above the player in every
     // later fullscreen.
     const marked = document.querySelectorAll('.byt-fs-popup');
@@ -510,17 +379,6 @@
     if (e.touches.length !== 1) return;
     const target = e.target;
     startTarget = target;
-    // Diagnostic: a tap in fullscreen that lands outside the player (v43 skipped anything with
-    // "menu" in its class, which hid the card menu button we were looking for).
-    if (fsEl && target && target.nodeType === 1) {
-      try {
-        const tx = e.touches[0].clientX, ty = e.touches[0].clientY;
-        if (!fsEl.contains(target)) {
-          reportIntruder(target, tx, ty, 'tap');
-          probeOverlap('on tap outside player');
-        }
-      } catch (err) { /* ignore */ }
-    }
     startPlayer = target && target.closest ? (target.closest(CONTAINERS) || target.closest(PLAYER)) : null;
     // The panel was closed some other way (e.g. a tap): forget it, or the next swipe down is eaten.
     if (relatedOpen && fsEl) { try { if (!moreIsOpen() && !relatedPanelVisible()) relatedOpen = false; } catch (err) { /* ignore */ } }
@@ -661,7 +519,7 @@
         setTimeout(function () {
           if (relatedCheck !== token || !fsEl || relatedOpen) return;
           if (moreIsOpen() || relatedPanelVisible()) { relatedOpen = true; log('swipe up opened More videos'); }
-          else if (wait === 800) log('swipe up in fullscreen: no More videos panel opened (candidates: ' + describeRelated() + ')');
+          else if (wait === 800) log('swipe up in fullscreen: no More videos panel opened');
         }, wait);
       });
     } else if (dy > 0 && fsEl) {
