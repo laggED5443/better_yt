@@ -7,6 +7,7 @@ A personal iOS app that plays YouTube (m.youtube.com) without ads.
 - **Forced landscape** in fullscreen, even with rotation lock on. Vertical videos stay in portrait.
 - Swipe up on the player to go fullscreen, swipe down to exit.
 - The page runs to the bottom of the screen. YouTube's tab bar floats above the home indicator as a rounded, see-through bar that marks the current page and slides away while you scroll down.
+- Home and Subscriptions scroll as one continuous page: the next batch of videos is fetched ahead of time and added before you reach the bottom.
 
 This app is for personal use only and is sideloaded. It is not on the App Store.
 
@@ -68,6 +69,7 @@ Where to look in `fullscreen.js`:
 - **Fullscreen opens Apple's player again**: YouTube started calling some other fullscreen method. The overlay logs `[fullscreen] enter ...` when the fake fullscreen takes over. If that line is missing, YouTube used a different method.
 - **The video doesn't fill the screen, or the controls look wrong**: adjust the CSS block at the top of the file.
 - **The tab bar is flat again, a strip shows under it, or no tab is marked**: YouTube renamed `ytm-pivot-bar-renderer` or its items. The overlay logs `tab bar items: ...` once per page load; update the "Floating tab bar" CSS and `TABS` to match.
+- **Home or Subscriptions pauses at the bottom to load more again**: the overlay logs `[feed] Home: load more Npx above the bottom, from prefetch` (or `from network`). A small N means the early trigger stopped working: YouTube renamed `ytm-continuation-item-renderer`. `from network` on every page means the prefetch guessed the wrong token: check `nextToken`.
 
 ## Opening YouTube links from other apps
 

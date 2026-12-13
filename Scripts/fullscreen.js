@@ -698,6 +698,13 @@
 // by its continuation token) and, right after a back navigation to that feed, answer
 // YouTube's feed requests from those copies. Then we scroll back to where you tapped.
 // Opening a feed any other way (tab bar, logo, pull-to-refresh) still loads a fresh one.
+//
+// Scrolling feels like one continuous page in two ways:
+// - Prefetch: when a "load more" page arrives, we fetch the page after it straight away, so
+//   when YouTube asks for it the answer is already here (no network wait at the bottom).
+// - Early trigger: YouTube loads more when its continuation element (the spinner at the end)
+//   comes into view. We stretch that element's box two screens upward (negative margin plus
+//   equal padding, so the layout doesn't move) so it "comes into view" before you get there.
 (function () {
   'use strict';
   if (window.__bytFeed) return;
@@ -727,6 +734,18 @@
   // Restoring very far down renders a huge feed at once; past this the page ran out of
   // memory and iOS killed it. Deeper than this, we restore to this depth instead.
   const MAX_RESTORE_Y = 25000;
+
+  // How far ahead of the bottom "load more" fires. Transparent and untappable, so the
+  // stretched box over the cards above it is invisible.
+  const EARLY_TRIGGER = '200vh';
+  const earlyStyle = document.createElement('style');
+  earlyStyle.textContent = 'html.byt-feed ytm-continuation-item-renderer { margin-top: -' + EARLY_TRIGGER +
+    ' !important; padding-top: ' + EARLY_TRIGGER + ' !important; background: transparent !important; pointer-events: none !important; }';
+  (document.head || document.documentElement).appendChild(earlyStyle);
+  const markFeed = function () { document.documentElement.classList.toggle('byt-feed', !!currentFeed()); };
+  markFeed();
+  window.addEventListener('byt-navigate', markFeed);
+  window.addEventListener('popstate', markFeed);
 
   // Seed from the feed embedded in the page on first load (no fetch happens then).
   document.addEventListener('DOMContentLoaded', function () {
@@ -769,7 +788,7 @@
     return bufP.then(function (text) {
       const b = JSON.parse(text);
       if (!loggedKind) { loggedKind = true; log('browse request body: ' + kind + ' ok'); }
-      if (b.continuation) return { token: b.continuation };
+      if (b.continuation) return { token: b.continuation, body: b, url: url };
       if (isFeedId(b.browseId)) return { feed: b.browseId };
       // Unknown first-page request while on a feed page: log once so a renamed browseId shows up.
       if (b.browseId && currentFeed() && !loggedIds[b.browseId]) { loggedIds[b.browseId] = true; log('browse request for unknown feed ' + b.browseId + ' on ' + location.pathname); }
@@ -784,9 +803,67 @@
     return new Response(text, { status: 200, headers: { 'Content-Type': 'application/json; charset=UTF-8' } });
   }
 
+  // ---- Prefetch of the next "load more" page.
+  const PREFETCH_MAX_AGE = 10 * 60 * 1000; // continuation tokens go stale; don't serve older
+  const prefetched = {}; // token -> { feed, at, p: Promise<response text or null> }
+
+  // The token YouTube will send for the page after this one: the continuation item at the
+  // end of the appended items. Falls back to the last continuation token in the text.
+  function nextToken(text) {
+    try {
+      const j = JSON.parse(text);
+      const acts = j.onResponseReceivedActions || j.onResponseReceivedCommands || [];
+      for (let i = 0; i < acts.length; i++) {
+        const a = acts[i].appendContinuationItemsAction || acts[i].reloadContinuationItemsCommand;
+        const items = a && a.continuationItems;
+        const last = items && items[items.length - 1];
+        const cmd = last && last.continuationItemRenderer && last.continuationItemRenderer.continuationEndpoint &&
+          last.continuationItemRenderer.continuationEndpoint.continuationCommand;
+        if (cmd && cmd.token) return cmd.token;
+      }
+    } catch (e) { /* fall through */ }
+    const re = /"continuationCommand"\s*:\s*\{\s*"token"\s*:\s*"([^"]+)"/g;
+    let m, t = null;
+    while ((m = re.exec(text))) t = m[1];
+    return t;
+  }
+
+  function requestHeaders(input, init) {
+    const h = new Headers(input && typeof input !== 'string' && input.headers ? input.headers : undefined);
+    if (init && init.headers) new Headers(init.headers).forEach(function (v, k) { h.set(k, v); });
+    // We send the body as plain JSON even if YouTube gzipped its own.
+    h.delete('content-encoding'); h.delete('content-length');
+    h.set('content-type', 'application/json');
+    return h;
+  }
+
+  // tpl: the continuation request YouTube just made ({url, headers, body}); same request,
+  // next token.
+  function prefetch(feed, tpl, token) {
+    if (!token || prefetched[token]) return;
+    Object.keys(prefetched).forEach(function (k) { if (prefetched[k].feed === feed) delete prefetched[k]; });
+    let body;
+    try { body = JSON.parse(JSON.stringify(tpl.body)); } catch (e) { return; }
+    body.continuation = token;
+    const t0 = performance.now();
+    const entry = { feed: feed, at: Date.now(), p: null };
+    entry.p = origFetch.call(window, tpl.url, { method: 'POST', headers: tpl.headers, body: JSON.stringify(body), credentials: 'same-origin' })
+      .then(function (res) {
+        if (!res.ok) { log('prefetch got HTTP ' + res.status); return null; }
+        return res.text();
+      })
+      .then(function (text) {
+        if (text) log(NAMES[feed] + ': next page prefetched in ' + Math.round(performance.now() - t0) + 'ms');
+        return text;
+      })
+      .catch(function (e) { log('prefetch failed: ' + (e && e.message)); return null; });
+    prefetched[token] = entry;
+  }
+
   const origFetch = window.fetch;
   window.fetch = function (input, init) {
     const args = arguments;
+    const headers = (function () { try { return requestHeaders(input, init); } catch (e) { return null; } })();
     return requestInfo(input, init).then(function (info) {
       if (info && info.feed && info.feed === backFeed && feedState(info.feed).first && performance.now() - backAt < 3000) {
         log('back to ' + NAMES[info.feed] + ': reusing the previous feed');
@@ -796,19 +873,39 @@
         reusedPages++;
         return replay(feedState(backFeed).pages[info.token]);
       }
-      const p = origFetch.apply(window, args);
-      if (!info) return p;
       const onFeed = currentFeed(); // the page this "load more" belongs to
+      let p = null;
+      if (info && info.token && onFeed) {
+        // How far above the bottom YouTube asked: shows whether the early trigger works.
+        const left = document.documentElement.scrollHeight - window.scrollY - innerHeight;
+        const entry = prefetched[info.token];
+        delete prefetched[info.token];
+        if (entry && Date.now() - entry.at < PREFETCH_MAX_AGE) {
+          const w0 = performance.now();
+          p = entry.p.then(function (text) {
+            if (text == null) return origFetch.apply(window, args);
+            const waited = performance.now() - w0;
+            log(NAMES[onFeed] + ': load more ' + Math.round(left) + 'px above the bottom, from prefetch' + (waited > 20 ? ' (waited ' + Math.round(waited) + 'ms)' : ''));
+            return replay(text);
+          });
+        } else {
+          log(NAMES[onFeed] + ': load more ' + Math.round(left) + 'px above the bottom, from network');
+        }
+      }
+      if (!p) p = origFetch.apply(window, args);
+      if (!info) return p;
       return p.then(function (res) {
         if (!res.ok) return res;
         res.clone().text().then(function (text) {
           if (info.feed) {
             const st = feedState(info.feed);
             st.first = text; st.pages = {}; st.count = 0;
+            Object.keys(prefetched).forEach(function (k) { if (prefetched[k].feed === info.feed) delete prefetched[k]; });
             log('cached new ' + NAMES[info.feed] + ' feed');
-          } else if (onFeed && onFeed === currentFeed() && feedState(onFeed).count < 30) {
+          } else if (onFeed && onFeed === currentFeed()) {
             const st = feedState(onFeed);
-            st.pages[info.token] = text; st.count++;
+            if (st.count < 30) { st.pages[info.token] = text; st.count++; }
+            if (headers) prefetch(onFeed, { url: info.url, headers: headers, body: info.body }, nextToken(text));
           }
         }).catch(function () { /* ignore */ });
         return res;
