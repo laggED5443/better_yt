@@ -15,10 +15,10 @@
   };
 
   // Keys whose value is ad data -> deleted wherever they appear.
-  // On since v22. When YouTube schedules ads for a video, the real video starts ~4-5s after
-  // opening whatever we do: ads stripped, or ads played and skipped at 16x (v19-v22 traces:
-  // the player's first media request gets an instant answer, then nothing for ~4s). With
-  // stripping you just never see the ad. v13 saw 3-16s stalls with it; if those come back,
+  // When YouTube schedules ads for a video, the real video starts ~4-5s after opening
+  // whatever we do: ads stripped, or ads played and skipped at 16x (traces: the player's
+  // first media request gets an instant answer, then nothing for ~4s). With stripping you
+  // just never see the ad. An early version saw 3-16s stalls with it; if those come back,
   // set this to false and layer 3 handles ads alone. Videos with no ads aren't affected.
   const STRIP_PLAYER_ADS = true;
   const AD_KEYS = new Set(STRIP_PLAYER_ADS ? [
@@ -135,10 +135,10 @@
   trap('ytInitialPlayerResponse');
   trap('ytInitialData');
 
-  // --- Ad/tracking requests (v15 experiment). App/ContentRules.json blocks these at the
-  // network level, which makes the request fail. The player seems to wait several seconds
-  // (or forever) after an ad when its ad pings fail, so answer them here with an empty
-  // "204 No Content" before they reach the blocker, and log every one so we can see them.
+  // --- Ad/tracking requests. App/ContentRules.json blocks these at the network level, which
+  // makes the request fail. The player seems to wait several seconds (or forever) after an
+  // ad when its ad pings fail, so answer them here with an empty "204 No Content" before
+  // they reach the blocker (the first 3 per URL are logged).
   const AD_URL = /doubleclick\.net|googlesyndication\.com|googleadservices\.com|youtube\.com\/(pagead\/|api\/stats\/ads|ptracking|get_midroll_|ytcs\/)/;
   const adNetCounts = {};
   function shortUrl(url) {
@@ -259,7 +259,7 @@
   // the real video stuck "unstarted" after some ads; playing it fast lets it finish normally.
   // Long ads are also stepped through their quarter marks (see below).
   //
-  // v18: event-driven. The video's own events (playing, timeupdate, seeked, ratechange...)
+  // Event-driven: the video's own events (playing, timeupdate, seeked, ratechange...)
   // run the handler right away, so each step follows as soon as the previous seek has
   // played, instead of waiting for a 250ms timer. A timer still runs as a fallback, and
   // the ad is hidden behind a black "Skipping ad" cover (CSS below).
@@ -293,8 +293,8 @@
       } catch (e) { /* ignore */ }
     }
     ad.start = 0; ad.video = null; ad.dur = 0; ad.target = -1; ad.seeks = 0; ad.count = 0;
-    // (v19-v21 tried playVideo()/seekTo()/reload after the ad to start the real video
-    // sooner; none helped, the reload brought the ads back. The ~4s wait is YouTube's.)
+    // (Calling playVideo()/seekTo()/reloading after the ad to start the real video sooner
+    // didn't help, and the reload brought the ads back. The ~4s wait is YouTube's.)
   }
 
   function adTick() {
@@ -324,7 +324,7 @@
       ad.dur = d; ad.target = -1; ad.count++; ad.stallStage = 0; ad.lastT = -1;
       log('[ad] #' + ad.count + ' is ' + Math.round(d) + 's');
     }
-    // Frozen ad (v20): in v19 an ad sat at t=19.0 of 20s for 30s, "playing" but not moving,
+    // Frozen ad: one sat at t=19.0 of 20s for 30s, "playing" but not moving,
     // so it never ended. If time hasn't moved for 1.5s: jump over a gap in the buffered data,
     // or (near the end) to the very end. Still frozen at 4s: reload the video in place.
     const now = performance.now();
@@ -360,7 +360,7 @@
     // milestone; a single jump to the end could leave the real video stuck), but no longer.
     if (isFinite(d) && d > 3 && d < 900 && !video.seeking && video.readyState >= 2 &&
         video.currentTime > Math.max(ad.target, 0) + 0.1) {
-      // v21: each jump costs ~0.5s (the decoder restarts), so short ads are faster played
+      // Each jump costs ~0.5s (the decoder restarts), so short ads are faster played
       // straight through at 16x (15s ad: ~0.9s vs ~2.3s with 4 jumps). Jump only on long ads.
       const marks = d <= AD_STEP_MIN ? [] :
         [0.25, 0.5, 0.75].map(function (f) { return d * f + 0.2; }).concat([d - 1]);
@@ -416,7 +416,7 @@
     updateBadge();
   }, true);
 
-  // --- Wait badge (v23): while a /watch video hasn't started yet, a small label on the
+  // --- Wait badge: while a /watch video hasn't started yet, a small label on the
   // player says if that's because of an ad we removed or skipped (YouTube then holds the
   // video ~4-5s), so it can be told apart from a network/video problem. No label = no ad
   // was involved, so a long wait is something else. Past 8s it says so.

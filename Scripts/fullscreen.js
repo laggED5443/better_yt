@@ -28,7 +28,7 @@
   let relatedOpen = false; // user swiped up in fullscreen -> YouTube's "More videos" panel is open
   let noEnterUntil = 0;     // no re-entering fullscreen until then (after a swipe-down exit)
   let relatedCheck = null; // pending check after a swipe up in fullscreen
-  const SWIPE_MAX_MS = 1000; // a slower drag isn't a swipe (v31: was 700)
+  const SWIPE_MAX_MS = 1000; // a slower drag isn't a swipe
 
   // Hide YouTube's fullscreen like/dislike/share/save bar. It sits over the seek bar and the
   // exit button and swallows their taps. Found via the like button and climbed up to the
@@ -65,7 +65,7 @@
     }
     return out;
   }
-  // v46: on screen isn't enough: it must be the topmost thing somewhere. After scrolling down
+  // On screen isn't enough: it must be the topmost thing somewhere. After scrolling down
   // the watch page, the page's own recommended list sits in the viewport *behind* the
   // fullscreen player, and counted as an open panel, so every swipe down was swallowed.
   function onTopSomewhere(el) {
@@ -85,7 +85,7 @@
     for (let i = 0; i < els.length; i++) if (onTopSomewhere(els[i])) return true;
     return false;
   }
-  // ---- v49: YouTube's "More videos" panel (a horizontal carousel inside the player) opens on a
+  // ---- YouTube's "More videos" panel (a horizontal carousel inside the player) opens on a
   // swipe up: it marks the player background fullscreen-recs-expanded. Our CSS hides the action
   // bar wrapper (player-fullscreen-controls, found by climbing up from the like button) and
   // the More videos button wrapper, and the carousel lives in one of them, so while the panel
@@ -116,7 +116,7 @@
       margin: 0 !important; padding: 0 !important;
       z-index: 2147483000 !important; background: #000 !important; transform: none !important; }
     /* menus/sheets YouTube opens elsewhere in the page must sit above the fullscreen player.
-       v45: not ytm-bottom-sheet-renderer: that is the three-dot button on every feed card
+       Not ytm-bottom-sheet-renderer: that is the three-dot button on every feed card
        (ytm-bottom-sheet-renderer.media-item-menu), so lifting it put the recommended cards'
        dots over the video. The sheet it opens is bottom-sheet-container. */
     html.byt-fs-active .byt-fs-popup,
@@ -135,7 +135,7 @@
     /* Hide the "More videos" button (it covered the exit-fullscreen button). Swiping up still opens the panel. */
     html:not(.byt-more-open) .byt-fs .fullscreen-watch-next-entrypoint-wrapper,
     html:not(.byt-more-open) .byt-fs ytm-fullscreen-related-videos-entry-point-view-model { display: none !important; }
-    /* v49: not while More videos is open: the carousel seems to live in one of these */
+    /* not while More videos is open: the carousel lives in one of these */
     html:not(.byt-more-open) .byt-fs .byt-hidden { display: none !important; }
     .byt-fs video { width: 100% !important; height: 100% !important; left: 0 !important; top: 0 !important;
       object-fit: contain !important; }
@@ -212,7 +212,7 @@
   }
 
   function enter(requested) {
-    // v32: right after a swipe-down exit, YouTube's own handler for the same swipe saw "not
+    // Right after a swipe-down exit, YouTube's own handler for the same swipe saw "not
     // fullscreen" and toggled it back on (the video rotated to portrait and straight back).
     if (Date.now() < noEnterUntil) {
       log('enter blocked: just exited by swipe down (requested=' + describe(requested) + ') ' + callerStack());
@@ -249,8 +249,7 @@
     watchBody(false);
     watchMore(false);
     document.documentElement.classList.remove('byt-more-open');
-    // v43: the mark used to stay forever, lifting that element above the player in every
-    // later fullscreen.
+    // Clear the marks, or those elements stay lifted above the player in every later fullscreen.
     const marked = document.querySelectorAll('.byt-fs-popup');
     marked.forEach(function (n) { n.classList.remove('byt-fs-popup'); });
     if (marked.length) log('cleared ' + marked.length + ' popup mark(s)');
@@ -328,9 +327,7 @@
     if (pageKey() !== fsPageKey) exit('navigated away (' + fsPageKey + ' -> ' + pageKey() + ')');
     else log('popstate ignored (same video, probably a menu)');
   });
-  window.addEventListener('hashchange', function () { if (fsEl) log('hashchange while fullscreen: ' + location.hash); });
 
-  // ---- swipe gestures on the player: up = enter fullscreen, down = exit
   // ---- exit-fullscreen button: handle the tap ourselves (by position, so it works even if
   // something transparent covers the button, and YouTube's own toggle can't re-enter).
   function visible(el) {
@@ -396,7 +393,7 @@
        overscroll-behavior stops the Shorts scroller handing the pull to the page, and on the
        root it turns off the bounce the refresh control needs. */
     html.byt-shorts, html.byt-shorts body, html.byt-shorts * { overscroll-behavior-y: none !important; }
-    /* v53: on the watch page the top bar is transparent at the top of the page, over its black
+    /* On the watch page the top bar is transparent at the top of the page, over its black
        background element, which sits *behind* the page (z-index -1). Scrolling up from the
        top moved the title, comments and cards over that background and they showed through
        the bar until YouTube faded it in (~0.3 s, longer when frames lag). Keep it solid in
@@ -415,20 +412,19 @@
   window.addEventListener('popstate', updateWatchClass);
   updateWatchClass();
 
-
-  // ---- Shorts black flash (v33). m.youtube plays every Short in the same <video>. On a swipe
-  // it loads the next one and hides its thumbnail as soon as the video reports "playing", but
-  // iOS draws the first frame ~200ms later, so the player's black background shows in between
-  // (thumbnail -> black -> video). (v32's <video poster> wasn't drawn in that gap.) So: from
-  // the moment the Short starts loading, cover the video with its own first frame
-  // (frame0.jpg) and remove the cover only once a frame has actually been drawn.
-  // v38: one cover per <video>. Sometimes a second <video> starts loading while the first is
+  // ---- Shorts black flash. On a swipe m.youtube loads the next Short and hides its thumbnail
+  // as soon as the video reports "playing", but iOS draws the first frame ~200ms later, so the
+  // player's black background shows in between (thumbnail -> black -> video). (A <video poster>
+  // wasn't drawn in that gap.) So: from the moment the Short starts loading, cover the video
+  // with its own first frame (frame0.jpg) and remove the cover only once a frame has actually
+  // been drawn.
+  // One cover per <video>: sometimes a second <video> starts loading while the first is
   // still covered; with a single cover, the first lost it 3ms after it started playing,
   // before any frame was drawn, and flashed black.
-  // v40: and never before HOLD_MS after "playing". Going back to a Short whose video is already
+  // And never before HOLD_MS after "playing". Going back to a Short whose video is already
   // downloaded, "frame drawn" came 7-76ms after playing, but iOS still took ~200-300ms to put
-  // the frame on screen, so the Short flashed black almost every time. (Brightness checks in
-  // v39 showed the video's first frames weren't black.) Normal swipes take ~300ms anyway.
+  // the frame on screen, so the Short flashed black almost every time. (Brightness checks
+  // showed the video's first frames weren't black.) Normal swipes take ~300ms anyway.
   const HOLD_MS = 300;
   const COVER_ATTR = 'data-byt-cover';
   const covers = new Map();  // video -> { box, v, id, played, uncovering }
@@ -449,7 +445,7 @@
     const src = 'https://i.ytimg.com/vi/' + m[1] + '/frame0.jpg';
     const c = { box: box, v: v, id: m[1], played: 0, uncovering: false };
     covers.set(v, c);
-    new Image().src = src;  // start the download now (v36: fewer flashes once this was added)
+    new Image().src = src;  // start the download now (fewer flashes once this was added)
     box.style.setProperty('--byt-cover', 'url("' + src + '")');
     box.setAttribute(COVER_ATTR, '');
     setTimeout(function () { coverOff(c); }, 4000);
@@ -495,7 +491,7 @@
     const dx = e.changedTouches[0].clientX - sx;
     const dy = e.changedTouches[0].clientY - sy;
     const ms = Date.now() - st;
-    // v31: in fullscreen, log every downward drag we don't act on, so a swipe down that
+    // In fullscreen, log every downward drag we don't act on, so a swipe down that
     // "didn't work" shows why. (Taps and small drags are left out.)
     if (fsEl && dy >= 40) {
       const why = !player ? 'started outside the player (on ' + describe(startTarget) + ')' :
@@ -507,7 +503,7 @@
     if (!player) return;
     if (ms > SWIPE_MAX_MS || Math.abs(dy) < 60 || Math.abs(dy) < Math.abs(dx) * 1.5) return;
     if (dy < 0 && !fsEl && location.pathname.indexOf('/shorts') === 0) {
-      // v31: on Shorts a swipe up means "next short". Entering fake fullscreen here (which
+      // On Shorts a swipe up means "next short". Entering fake fullscreen here (which
       // YouTube then exits right away) re-laid out the player and flashed it black.
       return;
     } else if (dy < 0 && !fsEl) {
@@ -520,9 +516,8 @@
       log('swipe down on watch page -> back');
       history.back();
     } else if (dy < 0 && fsEl) {
-      // YouTube may open its "More videos" panel on swipe up. v31: only remember that if the
-      // panel actually shows up; before, every swipe up set the flag, and the next swipe down
-      // was then swallowed as "closing More videos" even when no panel had opened.
+      // YouTube may open its "More videos" panel on swipe up. Only remember that if the panel
+      // actually shows up; otherwise the next swipe down is swallowed as "closing More videos".
       const token = {};
       relatedCheck = token;
       [300, 800].forEach(function (wait) {

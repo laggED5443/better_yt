@@ -98,7 +98,6 @@ final class ScriptLoader {
     }
 
     private func fetchRemote() async -> [String: String]? {
-        let stamp = String(Int(Date().timeIntervalSince1970))
         let session = self.session
         let sha = await latestSHA()
         let ref = sha ?? "main"
@@ -109,10 +108,7 @@ final class ScriptLoader {
             return try await withThrowingTaskGroup(of: (String, String).self) { group in
                 for name in Self.files {
                     group.addTask {
-                        var comps = URLComponents(url: base.appendingPathComponent(name),
-                                                  resolvingAgainstBaseURL: false)!
-                        comps.queryItems = [URLQueryItem(name: "t", value: stamp)]
-                        let (data, response) = try await session.data(from: comps.url!)
+                        let (data, response) = try await session.data(from: base.appendingPathComponent(name))
                         guard (response as? HTTPURLResponse)?.statusCode == 200,
                               let text = String(data: data, encoding: .utf8) else {
                             throw URLError(.badServerResponse)

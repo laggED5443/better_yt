@@ -14,14 +14,16 @@ This app is for personal use only and is sideloaded. It is not on the App Store.
 There is no Mac involved. GitHub Actions builds an unsigned `.ipa` on a macOS runner, then [Sideloadly](https://sideloadly.io) on Windows signs it with a free Apple ID and installs it on the phone.
 
 ```
-App/                 Swift: web view shell, rotation, script loader, debug overlay
+App/                    Swift: web view shell, rotation, script loader, debug overlay, deep links
 App/ContentRules.json   network blocklist (ad blocking layer 1)
-Scripts/             JavaScript injected into YouTube. Hot-reloaded from GitHub at launch.
-  bridge.js          sends console output to the debug overlay
-  adblock.js         ad blocking layers 2 + 3
-  fullscreen.js      fake fullscreen that keeps YouTube's controls, plus swipe gestures
-  version.txt        bump this whenever you change a script
-project.yml          XcodeGen spec (the .xcodeproj is generated in CI)
+Scripts/                JavaScript injected into YouTube. Hot-reloaded from GitHub at launch.
+  bridge.js             sends console output to the debug overlay; keeps the theme in sync with iOS
+  adblock.js            ad blocking layers 2 + 3
+  fullscreen.js         fake fullscreen that keeps YouTube's controls, swipe gestures, Shorts and feed fixes
+  version.txt           bump this whenever you change a script
+project.yml             XcodeGen spec (the .xcodeproj is generated in CI)
+tools/make_icon.py      draws the app icon (run in CI)
+.github/workflows/      the CI build; script-only and .md changes don't trigger it
 ```
 
 ## Installing
@@ -49,12 +51,12 @@ Each install:
 
 ## Fixing the ad blocker when YouTube changes
 
-The scripts load from `https://raw.githubusercontent.com/laggED5443/better_yt/main/Scripts/` every time the app launches, so **script fixes don't need a rebuild or reinstall**:
+The scripts load from GitHub every time the app launches, so **script fixes don't need a rebuild or reinstall**. The app looks up the latest commit on `main` and downloads `Scripts/` at that commit, which skips GitHub's 5-minute cache on raw files.
 
 1. Edit `Scripts/adblock.js` (or `fullscreen.js`).
 2. Bump the number in `Scripts/version.txt`.
 3. Commit and push to `main`.
-4. Wait about 5 minutes (GitHub caches raw files), then force-quit and reopen the app. The overlay should show the new version.
+4. Force-quit and reopen the app. The overlay should show the new version and `fetching scripts at <commit>`. If it still shows the old version, wait a minute and reopen it again (the commit lookup can be up to a minute behind). If the log says `main (may be up to 5 min stale)`, the commit lookup failed and the app fell back to the cached path.
 
 Where to look in `adblock.js`:
 - **Ads play before or during videos**: YouTube renamed or moved the ad fields. Add the new key names to `AD_KEYS`. The overlay logs `removed N ad entries` whenever pruning works. If you see `ad showing -> fast-forwarding (layer 3)`, layer 2 missed the ad.

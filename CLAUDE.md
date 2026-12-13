@@ -12,9 +12,10 @@ BetterYT is a personal, sideloaded iOS app that wraps m.youtube.com in a WKWebVi
 ## Layout
 - `App/BrowserViewController.swift`: WKWebView host (Safari UA for Google sign-in, navigation policy, fullscreen/orientation, theme, debug-overlay gesture, `byt` message handler).
 - `App/ScriptLoader.swift`: looks up main's latest commit SHA via the GitHub API and loads `Scripts/` from `raw.githubusercontent.com/laggED5443/better_yt/<sha>/Scripts/` (a fresh URL, so no raw CDN lag); falls back to `/main/` (cached up to 5 min), then the cached copy, then the bundled one.
-- `App/DebugOverlay.swift`, `App/AppDelegate.swift` (includes `betteryt://` deep links), `App/ContentRules.json` (ad blocking layer 1: network blocklist).
+- `App/DebugOverlay.swift` (log, Reload scripts, Bundled toggle), `App/AppDelegate.swift` (includes `betteryt://` deep links), `App/ContentRules.json` (ad blocking layer 1: network blocklist).
+- `README.md`: user-facing install steps and where to look when YouTube changes. Keep it in step with behavior changes.
 - `Scripts/`, injected at document start into the main frame, in this order:
-  - `bridge.js`: console → native logging (`__bytLog`, `__bytSend`), and system theme sync via the `PREF` cookie plus a reload.
+  - `bridge.js`: console → native logging (`__bytLog`, `__bytSend`), a `byt-navigate` window event on `pushState`/`replaceState` (the other scripts listen for it plus `popstate`), and system theme sync via the `PREF` cookie plus a reload.
   - `adblock.js`: layer 2 prunes ad data from YouTube's JSON; layer 3 mutes and fast-forwards ads that still play. Also fakes success for ad/tracking requests, shows the wait badge, and runs the watchdog.
   - `fullscreen.js`: CSS fake fullscreen that keeps YouTube's controls, swipe gestures, Shorts first-frame cover, Home and Subscriptions feed cache and scroll restore.
   - `version.txt`: shown in the debug overlay.
@@ -37,6 +38,7 @@ One handler: `window.webkit.messageHandlers.byt.postMessage({type, ...})` with t
 ## Workflow rules
 - **Most fixes belong in `Scripts/`.** Script changes are hot-reloaded without a rebuild. **Always bump `Scripts/version.txt` when changing any script.** The user pushes to `main` and relaunches (scripts are fetched by commit SHA, so there's no raw-file cache wait). Native changes trigger a CI build and need a Sideloadly reinstall.
 - Keep scripts plain ES2017-ish JS with no build step: an idempotency guard (`window.__bytXxx`), try/catch around risky code, logging through `__bytLog` with a `[name]` prefix.
+- Comments explain why, not which version changed what; that history is in git.
 - Before every script push, load Node (`. ~/.nvm/nvm.sh`) and run `node --check` on each file in `Scripts/`; a syntax error silently disables that whole script on the phone.
 - Diagnosis happens on the phone: ask the user to open the debug overlay (three-finger tap) and copy the log.
 
