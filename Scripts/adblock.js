@@ -105,32 +105,19 @@
   const AD_TEXT = new RegExp('"(?:' + Array.from(AD_KEYS).concat(Array.from(AD_RENDERERS)).join('|') + ')"');
 
   // --- Hook 1: JSON.parse (covers XHR responseText and most fetch().text() paths)
-  // Time spent in these hooks (YouTube's own parse included), read by the Shorts timing log
-  // in fullscreen.js to see how much of a swipe's busy time is ours.
-  const cost = window.__bytJsonCost = { ms: 0, n: 0, maxMs: 0, maxLen: 0 };
-  function addCost(t0, len) {
-    const ms = performance.now() - t0;
-    cost.ms += ms; cost.n++;
-    if (ms > cost.maxMs) { cost.maxMs = ms; cost.maxLen = len; }
-  }
   const origParse = JSON.parse;
   JSON.parse = function (text) {
-    const t0 = performance.now();
     const result = origParse.apply(this, arguments);
-    const out = (typeof text === 'string' && !AD_TEXT.test(text)) ? result : clean(result, 'JSON.parse');
-    addCost(t0, typeof text === 'string' ? text.length : 0);
-    return out;
+    if (typeof text === 'string' && !AD_TEXT.test(text)) return result;
+    return clean(result, 'JSON.parse');
   };
 
   // --- Hook 2: fetch Response.json(), routed through the text check above
   const origText = Response.prototype.text;
   Response.prototype.json = function () {
     return origText.call(this).then(function (t) {
-      const t0 = performance.now();
       const r = origParse(t);
-      const out = AD_TEXT.test(t) ? clean(r, 'fetch') : r;
-      addCost(t0, t.length);
-      return out;
+      return AD_TEXT.test(t) ? clean(r, 'fetch') : r;
     });
   };
 

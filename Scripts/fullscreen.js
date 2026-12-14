@@ -700,17 +700,15 @@
 // iOS runs it off the main thread. So a CSS rule caps it, switched on by a class set on the
 // earliest "finger lifted" event (pointerup, capture phase on window, which runs before
 // YouTube's own handlers; a document touchend was too late). Only after the finger lifts:
-// while dragging, the carousel must follow the finger.
+// while dragging, YouTube sets transition-duration 0s inline so the carousel follows the finger.
 // Not worth retrying: dispatching a synthetic transitionend when the slide starts, so
-// YouTube would switch videos sooner. YouTube ignored it.
+// YouTube would switch videos sooner. YouTube ignored it, and fast flicks froze.
+// Left as is: right after each swipe YouTube's own code keeps the page busy ~200ms (sometimes
+// ~700ms, which shows as the slide freezing and then snapping). Safari shows the same pause.
 (function () {
   'use strict';
   if (window.__bytShortsSettle) return;
   window.__bytShortsSettle = true;
-  const log = function () {
-    const args = ['[shorts]'].concat(Array.prototype.slice.call(arguments));
-    (window.__bytLog || console.log).apply(null, args);
-  };
   const SETTLE_MS = 150;
   const CAROUSEL = '.ytShortsCarouselCarouselItems';
   const root = document.documentElement;
@@ -718,7 +716,7 @@
   st.textContent = 'html.byt-shorts-settle ' + CAROUSEL + ' { transition-duration: ' + SETTLE_MS + 'ms !important; }';
   (document.head || document.documentElement).appendChild(st);
 
-  let offTimer = 0, loggedDrag = false;
+  let offTimer = 0;
   const onShorts = function () { return location.pathname.indexOf('/shorts') === 0; };
   function fingerDown() {
     clearTimeout(offTimer);
@@ -726,16 +724,6 @@
   }
   function fingerUp() {
     if (!onShorts() || root.classList.contains('byt-shorts-settle')) return;
-    // Once: how YouTube sets the carousel up during a drag (tells whether a permanent cap
-    // would be safe while dragging).
-    if (!loggedDrag) {
-      const el = document.querySelector(CAROUSEL);
-      if (el) {
-        loggedDrag = true;
-        const cs = getComputedStyle(el);
-        log('carousel at finger up: transition ' + cs.transitionProperty + ' ' + cs.transitionDuration + ', inline "' + (el.getAttribute('style') || '') + '"');
-      }
-    }
     root.classList.add('byt-shorts-settle');
     clearTimeout(offTimer);
     offTimer = setTimeout(function () { root.classList.remove('byt-shorts-settle'); }, 1000);
@@ -744,194 +732,6 @@
   window.addEventListener('touchstart', fingerDown, { passive: true, capture: true });
   window.addEventListener('pointerup', fingerUp, { passive: true, capture: true });
   window.addEventListener('touchend', function (e) { if (!e.touches || !e.touches.length) fingerUp(); }, { passive: true, capture: true });
-
-  // Log what each slide actually got (read only, nothing is changed).
-  document.addEventListener('transitionrun', function (e) {
-    if (!onShorts() || e.propertyName !== 'transform' || !e.target.matches || !e.target.matches(CAROUSEL)) return;
-    try {
-      const anims = e.target.getAnimations ? e.target.getAnimations() : [];
-      for (let i = 0; i < anims.length; i++) {
-        if (anims[i].transitionProperty !== 'transform') continue;
-        const dur = Math.round(Number(anims[i].effect.getComputedTiming().duration) || 0);
-        log('slide: ' + dur + 'ms' + (dur > SETTLE_MS ? ' (cap missed)' : ''));
-      }
-    } catch (err) { /* ignore */ }
-  }, { passive: true, capture: true });
-  log('slide cap loaded');
-})();
-
-// ---- Shorts start timing (diagnostic). For each Short you swipe to, logs one line saying
-// where the wait went: when its player data was fetched (before the swipe means YouTube
-// preloaded it), when its <video> started loading, how many video-data requests went out,
-// and when it started playing. Used to decide what is worth preloading.
-(function () {
-  'use strict';
-  if (window.__bytShortsTiming) return;
-  window.__bytShortsTiming = true;
-  const log = function () {
-    const args = ['[shorts]'].concat(Array.prototype.slice.call(arguments));
-    (window.__bytLog || console.log).apply(null, args);
-  };
-  const now = function () { return performance.now(); };
-  const shortId = function () {
-    const m = /^\/shorts\/([\w-]{6,})/.exec(location.pathname);
-    return m ? m[1] : null;
-  };
-
-  const playerData = {};  // videoId -> { start, end }
-  const media = [];       // start times of video-data requests (last 200)
-  let visit = null;       // { id, t, logged }
-
-  function noteMedia() { media.push(now()); if (media.length > 200) media.shift(); }
-  function notePlayer(start, text) {
-    const m = /"videoDetails"\s*:\s*\{\s*"videoId"\s*:\s*"([\w-]+)"/.exec(text || '');
-    if (m && !playerData[m[1]]) playerData[m[1]] = { start: start, end: now() };
-  }
-  const isPlayer = function (u) { return u.indexOf('/youtubei/v1/player') >= 0; };
-  const isMedia = function (u) { return u.indexOf('googlevideo.com') >= 0 || u.indexOf('/videoplayback') >= 0; };
-
-  const origFetch = window.fetch;
-  window.fetch = function (input) {
-    const p = origFetch.apply(window, arguments);
-    try {
-      const url = typeof input === 'string' ? input : (input && input.url) || String(input || '');
-      if (isMedia(url)) noteMedia();
-      else if (isPlayer(url)) {
-        const t = now();
-        p.then(function (res) {
-          res.clone().text().then(function (text) { notePlayer(t, text); }).catch(function () { /* ignore */ });
-        }).catch(function () { /* ignore */ });
-      }
-    } catch (e) { /* ignore */ }
-    return p;
-  };
-  const origOpen = XMLHttpRequest.prototype.open;
-  const origSend = XMLHttpRequest.prototype.send;
-  XMLHttpRequest.prototype.open = function (method, url) {
-    try { this.__bytUrl = String(url); } catch (e) { /* ignore */ }
-    return origOpen.apply(this, arguments);
-  };
-  XMLHttpRequest.prototype.send = function () {
-    try {
-      const url = this.__bytUrl || '';
-      if (isMedia(url)) noteMedia();
-      else if (isPlayer(url)) {
-        const t = now();
-        const xhr = this;
-        xhr.addEventListener('loadend', function () {
-          try { if (!xhr.responseType || xhr.responseType === 'text') notePlayer(t, xhr.responseText); } catch (e) { /* ignore */ }
-        });
-      }
-    } catch (e) { /* ignore */ }
-    return origSend.apply(this, arguments);
-  };
-
-  function onNavigate() {
-    const id = shortId();
-    if (!id) { visit = null; return; }
-    if (visit && visit.id === id) return;
-    visit = { id: id, t: now(), logged: false };
-  }
-  window.addEventListener('byt-navigate', onNavigate);
-  window.addEventListener('popstate', onNavigate);
-  onNavigate();
-
-  // The swipe itself: when the finger lifted, and how the page moved afterwards (scrolling
-  // or a CSS transition), to see whether YouTube waits for the movement to stop before it
-  // starts the next video. Listeners are passive and only record times.
-  let swipe = null;  // { up, scrolls, firstScroll, lastScroll, scrollEl, scrollEnd, trans, transEl }
-  const describe = function (el) {
-    if (!el || !el.tagName) return el === document ? 'document' : '?';
-    const cls = typeof el.className === 'string' && el.className.trim() ? '.' + el.className.trim().split(/\s+/)[0] : '';
-    return el.tagName.toLowerCase() + cls;
-  };
-  document.addEventListener('touchstart', function () {
-    if (!shortId()) return;
-    swipe = { up: 0, scrolls: 0, firstScroll: 0, lastScroll: 0, scrollEl: '', scrollEnd: 0, trans: 0, transEl: '',
-      run: 0, gap: 0, gapAt: 0, json: null };
-  }, { passive: true, capture: true });
-  document.addEventListener('touchend', function () {
-    if (!swipe || swipe.up) return;
-    swipe.up = now();
-    const jc = window.__bytJsonCost;
-    if (jc) swipe.json = { ms: jc.ms, n: jc.n, max: jc.maxMs };
-    if (jc) jc.maxMs = 0;  // so "max" below is the largest one during this swipe
-    // Frame gaps for 1s after the finger lifts: a long gap means the page was busy
-    // (nothing could be drawn or handled), not that YouTube chose to wait.
-    const sw = swipe;
-    let last = sw.up;
-    (function frame() {
-      const t = now();
-      if (t - last > sw.gap) { sw.gap = t - last; sw.gapAt = last - sw.up; }
-      last = t;
-      if (swipe === sw && t - sw.up < 1000) requestAnimationFrame(frame);
-    })();
-  }, { passive: true, capture: true });
-  document.addEventListener('transitionrun', function (e) {
-    if (e.isTrusted && swipe && swipe.up && !swipe.run && e.propertyName === 'transform' && /carousel/i.test(describe(e.target))) swipe.run = now();
-  }, { passive: true, capture: true });
-  document.addEventListener('scroll', function (e) {
-    if (!swipe || !swipe.up) return;
-    const t = now();
-    if (!swipe.firstScroll) { swipe.firstScroll = t; swipe.scrollEl = describe(e.target); }
-    swipe.lastScroll = t; swipe.scrolls++;
-  }, { passive: true, capture: true });
-  document.addEventListener('scrollend', function () {
-    if (swipe && swipe.up) swipe.scrollEnd = now();
-  }, { passive: true, capture: true });
-  ['transitionend', 'transitioncancel', 'animationend'].forEach(function (type) {
-    document.addEventListener(type, function (e) {
-      if (!e.isTrusted || !swipe || !swipe.up || !/carousel/i.test(describe(e.target))) return;
-      swipe.trans = now();
-      swipe.transEl = type + ' ' + (e.propertyName || e.animationName || '') + ' on ' + describe(e.target);
-    }, { passive: true, capture: true });
-  });
-
-  const loadStart = new WeakMap();  // video -> time of its last loadstart
-  document.addEventListener('loadstart', function (e) {
-    if (e.target instanceof HTMLVideoElement) loadStart.set(e.target, now());
-  }, true);
-
-  const rel = function (t) {
-    const d = Math.round(t - visit.t);
-    return (d >= 0 ? '+' : '') + d + 'ms';
-  };
-  document.addEventListener('playing', function (e) {
-    try {
-      if (!visit || visit.logged || !(e.target instanceof HTMLVideoElement)) return;
-      if (shortId() !== visit.id) return;
-      visit.logged = true;
-      const t = now();
-      const pd = playerData[visit.id];
-      const ls = loadStart.get(e.target);
-      let before = 0, after = 0;
-      for (let i = 0; i < media.length; i++) {
-        if (media[i] < visit.t) { if (media[i] > visit.t - 15000) before++; } else if (media[i] <= t) after++;
-      }
-      log(visit.id + ': playing ' + rel(t) + ' after the swipe' +
-        ' | player data ' + (pd ? 'requested ' + rel(pd.start) + ', done ' + rel(pd.end) : 'not seen') +
-        ' | video loadstart ' + (ls ? rel(ls) : 'not seen') +
-        ' | video requests: ' + before + ' in the 15s before, ' + after + ' after');
-      // Same events, measured from the finger lifting (a swipe that ended after the URL
-      // changed, or a Short opened without a swipe, has no finger-up time).
-      const sw = swipe;
-      if (sw && sw.up && sw.up <= visit.t + 2000) {
-        const fu = function (x) { return x ? Math.round(x - sw.up) + 'ms' : 'none'; };
-        log(visit.id + ' from finger up: url ' + fu(visit.t) +
-          ' | scroll ' + (sw.scrolls ? fu(sw.firstScroll) + ' to ' + fu(sw.lastScroll) + ' (' + sw.scrolls + ' events on ' + sw.scrollEl + ')' : 'none') +
-          ' | scrollend ' + fu(sw.scrollEnd) +
-          ' | slide end ' + (sw.trans ? fu(sw.trans) + ' (' + sw.transEl + ')' : 'none') +
-          ' | slide start ' + fu(sw.run) +
-          ' | longest frame gap ' + Math.round(sw.gap) + 'ms at ' + Math.round(sw.gapAt) + 'ms' +
-          (sw.json && window.__bytJsonCost ? ' | JSON hooks ' + Math.round(window.__bytJsonCost.ms - sw.json.ms) + 'ms in ' +
-            (window.__bytJsonCost.n - sw.json.n) + ' parses (largest ' + Math.round(window.__bytJsonCost.maxMs) + 'ms, ' +
-            Math.round(window.__bytJsonCost.maxLen / 1024) + ' KB)' : '') +
-          ' | video loadstart ' + fu(ls) + ' | playing ' + fu(t));
-      }
-    } catch (err) { log('timing failed', err); }
-  }, true);
-
-  log('timing loaded');
 })();
 
 // ---- Feeds (Home, Subscriptions): going back shows the same feed, scrolled to where you were.
