@@ -710,11 +710,10 @@
     (window.__bytLog || console.log).apply(null, args);
   };
   const SETTLE_MS = 150;
-  const WATCH_MS = 600;
-  // Experimental: YouTube switches videos on the slide's transitionend, and iOS then needs
-  // ~200-300ms more to show the first frame. Sending YouTube that transitionend as soon as
-  // the slide starts overlaps the two. If slides jump or Shorts misbehave, set to false.
-  const EARLY_SWITCH = true;  // how long after the finger lifts to look for the slide
+  const WATCH_MS = 600;  // how long after the finger lifts to look for the slide
+  // Not worth retrying: dispatching a synthetic transitionend when the slide starts, so YouTube
+  // would switch videos sooner. YouTube ignored it (loadstart still followed the real end),
+  // and fast flicks then froze mid-slide and snapped.
   let down = false, upAt = 0;
   const handled = new WeakSet();
   const describe = function (el) {
@@ -739,11 +738,7 @@
         const carousel = el && typeof el.className === 'string' && /carousel/i.test(el.className);
         if (carousel && dur > SETTLE_MS && a.playState === 'running') {
           a.playbackRate = dur / SETTLE_MS;
-          log('slide sped up: ' + what + ' -> ' + SETTLE_MS + 'ms' + (EARLY_SWITCH ? ', early switch sent' : ''));
-          if (EARLY_SWITCH) {
-            el.dispatchEvent(new TransitionEvent('transitionend', {
-              propertyName: a.transitionProperty || 'transform', elapsedTime: 0, bubbles: true }));
-          }
+          log('slide sped up: ' + what + ' -> ' + SETTLE_MS + 'ms');
         } else if (dur > 100) {
           log('other animation after the swipe: ' + what);
         }
