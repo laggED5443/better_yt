@@ -41,9 +41,7 @@ jobs:
         run: |
           mkdir -p Payload
           cp -R build/Build/Products/Release-iphoneos/BetterYT.app Payload/
-          # App Store installs carry this file; it may let the App Library file the app under Entertainment.
-          cp tools/iTunesMetadata.plist .
-          zip -qry BetterYT.ipa Payload iTunesMetadata.plist
+          zip -qry BetterYT.ipa Payload
 
       - uses: actions/upload-artifact@v4
         with:
