@@ -1,10 +1,18 @@
 import UIKit
+import AVFoundation
 
 @main
 final class AppDelegate: UIResponder, UIApplicationDelegate {
     func application(_ application: UIApplication,
                      didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
-        true
+        // .playback (with the "audio" background mode in Info.plist) lets video sound keep going
+        // in the background and on the lock screen, and play with the silent switch on.
+        do {
+            try AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
+        } catch {
+            DebugLog.shared.add("audio session setup failed: \(error.localizedDescription)")
+        }
+        return true
     }
 
     func application(_ application: UIApplication,
@@ -31,6 +39,11 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         self.window = window
         self.browser = browser
     }
+
+    // Background playback: background.js starts PiP on resign and resumes if iOS pauses the video.
+    func sceneWillResignActive(_ scene: UIScene) { browser?.appStateChanged("resign") }
+    func sceneDidEnterBackground(_ scene: UIScene) { browser?.appStateChanged("background") }
+    func sceneDidBecomeActive(_ scene: UIScene) { browser?.appStateChanged("active") }
 
     // betteryt://... links opened while the app is already running.
     func scene(_ scene: UIScene, openURLContexts URLContexts: Set<UIOpenURLContext>) {

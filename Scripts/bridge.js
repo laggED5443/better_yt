@@ -80,6 +80,7 @@
   // live (toggling the page's darker-dark-theme attribute doesn't restyle it).
   try {
     const mq = window.matchMedia('(prefers-color-scheme: dark)');
+    const realHidden = function () { return window.__bytHidden ? window.__bytHidden() : document.hidden; };
     const DARK = 0x40000000;
     window.__bytLog('[theme] system prefers', mq.matches ? 'dark' : 'light');
 
@@ -131,7 +132,7 @@
     let timer = 0;
     const reloadWhenIdle = function () {
       if (!mismatch()) { clearInterval(timer); timer = 0; return; }
-      if (document.hidden || busy()) {
+      if (realHidden() || busy()) {
         if (!timer) {
           window.__bytLog('[theme] reload waits until the video stops');
           timer = setInterval(reloadWhenIdle, 500);
@@ -149,9 +150,13 @@
       reloadWhenIdle();
     });
     // Changing the theme from the Settings app backgrounds us; re-check on return.
-    document.addEventListener('visibilitychange', function () {
-      if (!document.hidden && mismatch()) { fixCookie(); reloadWhenIdle(); }
-    });
+    // background.js hides visibility changes from the page (YouTube pauses on them) and
+    // re-announces them as 'byt-visibility'; without it, the plain event still arrives.
+    const onVisibility = function () {
+      if (!realHidden() && mismatch()) { fixCookie(); reloadWhenIdle(); }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('byt-visibility', onVisibility);
 
     // Opened after the theme changed while the app was closed: the page renders the stale
     // cookie theme. Fix the cookie now, and reload once if the page came up wrong (at most once

@@ -43,6 +43,7 @@ final class BrowserViewController: UIViewController {
         let config = WKWebViewConfiguration()
         config.allowsInlineMediaPlayback = true
         config.mediaTypesRequiringUserActionForPlayback = []
+        config.allowsPictureInPictureMediaPlayback = true
         config.websiteDataStore = .default() // persistent cookies -> stay signed in
         config.userContentController.add(WeakScriptHandler(self), contentWorld: .page, name: "byt")
 
@@ -86,6 +87,7 @@ final class BrowserViewController: UIViewController {
         debugTap.delegate = self
         webView.addGestureRecognizer(debugTap)
 
+        observeScreenLock()
         Task { await start() }
     }
 
@@ -130,7 +132,7 @@ final class BrowserViewController: UIViewController {
         let label = "\(scripts.version) (\(scripts.source))"
         let header = "window.__BYT_VERSION = \(jsLiteral(label));\n"
             + "window.__BYT_SAFE_BOTTOM = \(safeBottom);\n"
-        for source in [header + scripts.bridge, scripts.adblock, scripts.fullscreen] {
+        for source in [header + scripts.bridge, scripts.adblock, scripts.fullscreen, scripts.background] {
             ucc.addUserScript(WKUserScript(source: source, injectionTime: .atDocumentStart,
                                            forMainFrameOnly: true, in: .page))
         }
@@ -163,6 +165,30 @@ final class BrowserViewController: UIViewController {
     private func jsLiteral(_ s: String) -> String {
         guard let data = try? JSONEncoder().encode(s), let str = String(data: data, encoding: .utf8) else { return "\"\"" }
         return str
+    }
+
+    // MARK: - Background playback
+
+    /// Tells background.js where the app is: "resign", "background", "lock" or "active".
+    /// evaluateJavaScript runs as a user gesture, which is what lets the page start PiP.
+    func appStateChanged(_ state: String) {
+        guard ready, webView != nil else { return }
+        DebugLog.shared.add("app state: \(state)")
+        webView.evaluateJavaScript("window.__bytApp && window.__bytApp(\(jsLiteral(state)))", completionHandler: nil)
+    }
+
+    /// iOS sends no public "screen locked" event; SpringBoard's Darwin notification is the
+    /// usual stand-in. If it stops arriving, background.js still has "background".
+    private func observeScreenLock() {
+        let observer = Unmanaged.passUnretained(self).toOpaque()
+        CFNotificationCenterAddObserver(
+            CFNotificationCenterGetDarwinNotifyCenter(), observer,
+            { _, observer, _, _, _ in
+                guard let observer else { return }
+                let vc = Unmanaged<BrowserViewController>.fromOpaque(observer).takeUnretainedValue()
+                DispatchQueue.main.async { vc.appStateChanged("lock") }
+            },
+            "com.apple.springboard.lockcomplete" as CFString, nil, .deliverImmediately)
     }
 
     // MARK: - Fullscreen & orientation

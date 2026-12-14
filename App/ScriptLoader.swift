@@ -4,6 +4,7 @@ struct LoadedScripts {
     let bridge: String
     let adblock: String
     let fullscreen: String
+    let background: String
     let version: String
     let source: String // "remote", "cached" or "bundled"
 }
@@ -18,7 +19,7 @@ struct LoadedScripts {
 final class ScriptLoader {
     private static let rawRoot = "https://raw.githubusercontent.com/laggED5443/better_yt/"
     private static let latestCommitURL = URL(string: "https://api.github.com/repos/laggED5443/better_yt/commits/main")!
-    private static let files = ["bridge.js", "adblock.js", "fullscreen.js", "version.txt"]
+    private static let files = ["bridge.js", "adblock.js", "fullscreen.js", "background.js", "version.txt"]
     private static let bundledKey = "useBundledScripts"
 
     static var useBundled: Bool {
@@ -136,6 +137,7 @@ final class ScriptLoader {
         LoadedScripts(bridge: f["bridge.js"] ?? "",
                       adblock: f["adblock.js"] ?? "",
                       fullscreen: f["fullscreen.js"] ?? "",
+                      background: f["background.js"] ?? "",
                       version: (f["version.txt"] ?? "?").trimmingCharacters(in: .whitespacesAndNewlines),
                       source: source)
     }

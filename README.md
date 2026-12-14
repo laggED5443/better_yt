@@ -6,6 +6,7 @@ A personal iOS app that plays YouTube (m.youtube.com) without ads.
 - **YouTube's own player in fullscreen**: caption language, quality, speed and chapters all keep working, instead of Apple's stripped-down native player taking over.
 - **Forced landscape** in fullscreen, even with rotation lock on. Vertical videos stay in portrait.
 - Swipe up on the player to go fullscreen, swipe down to exit.
+- **Keeps playing when you leave the app**: going to the Home Screen puts the video in Picture in Picture; locking the phone keeps the sound going. Video sound also plays with the silent switch on.
 - The page runs to the bottom of the screen. YouTube's tab bar floats above the home indicator as a rounded, see-through bar that marks the current page and slides away while you scroll down.
 - Home and Subscriptions scroll as one continuous page: the next batch of videos is fetched ahead of time and added before you reach the bottom.
 
@@ -22,6 +23,7 @@ Scripts/                JavaScript injected into YouTube. Hot-reloaded from GitH
   bridge.js             sends console output to the debug overlay; keeps the theme in sync with iOS
   adblock.js            ad blocking layers 2 + 3
   fullscreen.js         fake fullscreen that keeps YouTube's controls, swipe gestures, Shorts and feed fixes
+  background.js         background playback: Picture in Picture on leaving the app, audio when locked
   version.txt           bump this whenever you change a script
 project.yml             XcodeGen spec (the .xcodeproj is generated in CI)
 tools/make_icon.py      draws the app icon (run in CI)
@@ -71,6 +73,9 @@ Where to look in `fullscreen.js`:
 - **The tab bar is flat again, a strip shows under it, or no tab is marked**: YouTube renamed `ytm-pivot-bar-renderer` or its items. The overlay logs `tab bar items: ...` once per page load; update the "Floating tab bar" CSS and `TABS` to match.
 - **Home or Subscriptions pauses at the bottom to load more again**: the overlay logs `[feed] Home: load more Npx above the bottom, from prefetch` (or `from network`). A small N means the early trigger stopped working: YouTube renamed `ytm-continuation-item-renderer`. `from network` on every page means the prefetch guessed the wrong token: check `nextToken`.
 - **The next Short slides in slowly again**: YouTube renamed the carousel `ytShortsCarouselCarouselItems`. Update `CAROUSEL` in the "shorter slide" section.
+
+Where to look in `background.js`:
+- **The video stops when you leave the app or lock the phone**: the overlay logs `app state: resign / background / lock / active` from the app and `[background] ...` lines from the script. `paused N ms after ..., resuming` followed by `resume attempt ... refused` means iOS paused it and won't let the page restart it. No `PiP: requested` line means no playing video was found when the app left the screen.
 
 ## Opening YouTube links from other apps
 

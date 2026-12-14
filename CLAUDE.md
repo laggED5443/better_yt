@@ -17,11 +17,12 @@ BetterYT is a personal, sideloaded iOS app that wraps m.youtube.com in a WKWebVi
 - `Scripts/`, injected at document start into the main frame, in this order:
   - `bridge.js`: console → native logging (`__bytLog`, `__bytSend`), a `byt-navigate` window event on `pushState`/`replaceState` (the other scripts listen for it plus `popstate`), and system theme sync via the `PREF` cookie plus a reload.
   - `adblock.js`: layer 2 prunes ad data from YouTube's JSON; layer 3 mutes and fast-forwards ads that still play. Also fakes success for ad/tracking requests, shows the wait badge, and runs the watchdog.
+  - `background.js`: background playback. Hides page visibility changes from YouTube (our scripts use `__bytHidden()` and the `byt-visibility` window event), starts PiP when the app resigns active, leaves it on return, resumes a video paused within 4 s of leaving the foreground.
   - `fullscreen.js`: CSS fake fullscreen that keeps YouTube's controls, swipe gestures, Shorts first-frame cover, Home and Subscriptions feed cache and scroll restore.
   - `version.txt`: shown in the debug overlay.
 
 ## Native ↔ JS messages
-One handler: `window.webkit.messageHandlers.byt.postMessage({type, ...})` with types `log` {level, msg}, `fullscreen` {fs, landscape}, `orientation` {lock}. Native calls `window.__bytExitFullscreen()` to leave fullscreen.
+One handler: `window.webkit.messageHandlers.byt.postMessage({type, ...})` with types `log` {level, msg}, `fullscreen` {fs, landscape}, `orientation` {lock}. Native calls `window.__bytExitFullscreen()` to leave fullscreen, and `window.__bytApp(state)` with `resign`, `background`, `lock` (SpringBoard's `lockcomplete` Darwin notification) or `active` from the scene lifecycle. `evaluateJavaScript` runs as a user gesture, which is what allows `webkitSetPresentationMode('picture-in-picture')`.
 
 ## Pitfalls already found (details in the code comments)
 - A live theme switch isn't possible; it takes a reload.
@@ -34,6 +35,7 @@ One handler: `window.webkit.messageHandlers.byt.postMessage({type, ...})` with t
 - Fullscreen "More videos" (swipe up) is a horizontal carousel inside the player, shown when YouTube adds `fullscreen-recs-expanded` to the player background. It lives inside elements our fullscreen CSS hides (the action-bar wrapper `player-fullscreen-controls`, the More videos button wrapper), so those hides are off while `html.byt-more-open` is set. Don't lift the page's own recommended list instead: that's a different, vertical list. Also, the page's list sits in the viewport behind the fullscreen player after scrolling down, so "is the panel open" checks must test what's actually on top (`onTopSomewhere`).
 - Watch page top bar: `header.mobile-topbar-header` is transparent at the top of the page and fades in on scroll; its black background (`.mobile-topbar-header-background`) sits behind the page (z-index -1), so content scrolled into the bar showed through it. We keep the bar solid on `/watch` (#0f0f0f dark, white light).
 - Shorts swipe timing: YouTube had already fetched the next Short's player data and video, so preloading can't help. It starts the next video only on the carousel's real `transitionend` (it ignores a synthetic one), so the slide is capped at 150 ms via CSS set on `pointerup`. Changing the running slide (Web Animations `playbackRate`) froze it mid-way. The remaining ~200 ms (sometimes ~700 ms) pause after each swipe is YouTube's own main-thread work; our JSON hooks took 0–3 ms of it, and Safari shows the same pause.
+- WKWebView never auto-enters PiP from an inline `<video>` (only from Apple's native fullscreen player, which we block), and requesting PiP once the page is hidden is too late. Hence PiP starts on `sceneWillResignActive`, which also fires for Control Center and notification pull-downs; `active` then takes it back out.
 - YouTube's `<video>` plays from a `blob:` URL, so a canvas can read its pixels: useful for checking what a video actually drew.
 
 ## Workflow rules
@@ -45,4 +47,4 @@ One handler: `window.webkit.messageHandlers.byt.postMessage({type, ...})` with t
 - Diagnosis happens on the phone: ask the user to open the debug overlay (three-finger tap) and copy the log.
 
 ## Out of scope for v1 (possible later work)
-Background audio / PiP (first candidate), automatic default quality and captions, SponsorBlock, hiding Shorts, downloads, a share extension.
+Automatic default quality and captions, SponsorBlock, hiding Shorts, downloads, a share extension.
