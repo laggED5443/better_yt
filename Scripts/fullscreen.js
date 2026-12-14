@@ -847,10 +847,25 @@
   };
   document.addEventListener('touchstart', function () {
     if (!shortId()) return;
-    swipe = { up: 0, scrolls: 0, firstScroll: 0, lastScroll: 0, scrollEl: '', scrollEnd: 0, trans: 0, transEl: '' };
+    swipe = { up: 0, scrolls: 0, firstScroll: 0, lastScroll: 0, scrollEl: '', scrollEnd: 0, trans: 0, transEl: '',
+      run: 0, gap: 0, gapAt: 0 };
   }, { passive: true, capture: true });
   document.addEventListener('touchend', function () {
-    if (swipe && !swipe.up) swipe.up = now();
+    if (!swipe || swipe.up) return;
+    swipe.up = now();
+    // Frame gaps for 1s after the finger lifts: a long gap means the page was busy
+    // (nothing could be drawn or handled), not that YouTube chose to wait.
+    const sw = swipe;
+    let last = sw.up;
+    (function frame() {
+      const t = now();
+      if (t - last > sw.gap) { sw.gap = t - last; sw.gapAt = last - sw.up; }
+      last = t;
+      if (swipe === sw && t - sw.up < 1000) requestAnimationFrame(frame);
+    })();
+  }, { passive: true, capture: true });
+  document.addEventListener('transitionrun', function (e) {
+    if (e.isTrusted && swipe && swipe.up && !swipe.run && e.propertyName === 'transform' && /carousel/i.test(describe(e.target))) swipe.run = now();
   }, { passive: true, capture: true });
   document.addEventListener('scroll', function (e) {
     if (!swipe || !swipe.up) return;
@@ -903,6 +918,8 @@
           ' | scroll ' + (sw.scrolls ? fu(sw.firstScroll) + ' to ' + fu(sw.lastScroll) + ' (' + sw.scrolls + ' events on ' + sw.scrollEl + ')' : 'none') +
           ' | scrollend ' + fu(sw.scrollEnd) +
           ' | slide end ' + (sw.trans ? fu(sw.trans) + ' (' + sw.transEl + ')' : 'none') +
+          ' | slide start ' + fu(sw.run) +
+          ' | longest frame gap ' + Math.round(sw.gap) + 'ms at ' + Math.round(sw.gapAt) + 'ms' +
           ' | video loadstart ' + fu(ls) + ' | playing ' + fu(t));
       }
     } catch (err) { log('timing failed', err); }
