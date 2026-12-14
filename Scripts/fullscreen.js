@@ -734,91 +734,63 @@
   window.addEventListener('touchend', function (e) { if (!e.touches || !e.touches.length) fingerUp(); }, { passive: true, capture: true });
 })();
 
-// ---- TEMPORARY diagnostic: on Shorts, closing comments leaves the dim layer up for a while
-// after the sheet has slid away. For 2.5 s after each finger lift on Shorts, log transitions,
-// animations, DOM adds/removes and class/style changes on sheet/scrim-like elements, plus the
-// longest gap between frames, so the log shows what the dim layer waits for.
+// ---- Shorts comments: fade the dim layer with the sheet. The comments sheet is a
+// ytm-engagement-panel whose .engagement-panel-container YouTube slides with an inline
+// transform (translateY, with "transition: 0.2s" when it animates, none while dragging).
+// Its dim layer (ytw-scrim) never fades: it stays fully dark until YouTube removes the
+// panel ~50 ms after the slide ends, so the dim visibly lingered after the sheet was gone.
+// We set the scrim's opacity from how far down the container is, with the same transition.
 (function () {
   'use strict';
-  if (window.__bytSheetDiag) return;
-  window.__bytSheetDiag = true;
+  if (window.__bytSheetScrim) return;
+  window.__bytSheetScrim = true;
   const log = function () {
-    const args = ['[sheet-diag]'].concat(Array.prototype.slice.call(arguments));
+    const args = ['[sheet]'].concat(Array.prototype.slice.call(arguments));
     (window.__bytLog || console.log).apply(null, args);
   };
-  const WATCH = /sheet|scrim|backdrop|overlay|engagement|panel|dialog|modal|shade|dim|comment/i;
-  const SKIP = /player-control|ytp-|byt-shorts-cover/i;
-  let t0 = 0;
-  let until = 0;
-  let lines = 0;
-  const now = function () { return Math.round(performance.now() - t0); };
-  const active = function () { return performance.now() < until && lines < 80; };
-  function desc(el) {
-    if (!el || !el.tagName) return String(el);
-    const cls = typeof el.className === 'string' ? el.className.trim().split(/\s+/).slice(0, 3).join('.') : '';
-    return el.tagName.toLowerCase() + (el.id ? '#' + el.id : '') + (cls ? '.' + cls : '');
-  }
-  function interesting(el) {
-    if (!el || !el.tagName) return false;
-    const d = el.tagName + ' ' + (el.id || '') + ' ' + (typeof el.className === 'string' ? el.className : '');
-    return WATCH.test(d) && !SKIP.test(d);
-  }
-  function out(msg) { lines++; log('+' + now() + 'ms ' + msg); }
-  function look(el) {
+  const PANEL = 'ytm-engagement-panel';
+  let logged = false;
+  function sync(container, panel) {
     try {
-      const cs = getComputedStyle(el);
-      return 'op=' + cs.opacity + ' vis=' + cs.visibility + ' disp=' + cs.display +
-        ' bg=' + cs.backgroundColor + ' tr=' + cs.transitionDuration + '/' + cs.transitionDelay;
-    } catch (err) { return ''; }
-  }
-  ['transitionrun', 'transitionend', 'transitioncancel', 'animationstart', 'animationend'].forEach(function (type) {
-    document.addEventListener(type, function (e) {
-      if (!active() || !interesting(e.target)) return;
-      out(type + ' ' + desc(e.target) + ' ' + (e.propertyName || e.animationName || '') +
-        ' ' + (e.elapsedTime != null ? e.elapsedTime + 's' : '') + (type.indexOf('end') > 0 ? ' ' + look(e.target) : ''));
-    }, true);
-  });
-  const mo = new MutationObserver(function (records) {
-    if (!active()) return;
-    records.forEach(function (r) {
-      if (!active()) return;
-      if (r.type === 'childList') {
-        Array.prototype.forEach.call(r.addedNodes, function (n) { if (interesting(n)) out('added ' + desc(n) + ' ' + look(n)); });
-        Array.prototype.forEach.call(r.removedNodes, function (n) { if (interesting(n)) out('removed ' + desc(n)); });
-      } else if (interesting(r.target)) {
-        const v = r.target.getAttribute(r.attributeName);
-        out(r.attributeName + ' ' + desc(r.target) + ' = ' + String(v).slice(0, 120));
+      const scrim = panel.querySelector('ytw-scrim') || document.querySelector('ytw-scrim');
+      if (!scrim) return;
+      const m = /translateY\(\s*(-?[\d.]+)px/.exec(container.style.transform || '');
+      const ty = m ? parseFloat(m[1]) : 0;
+      const h = container.offsetHeight;
+      if (!(ty > 0) || !(h > 0)) {
+        scrim.style.removeProperty('opacity');
+        scrim.style.removeProperty('transition');
+        return;
       }
-    });
-  });
-  function start() {
-    if (location.pathname.indexOf('/shorts') !== 0) return;
-    t0 = performance.now();
-    until = t0 + 2500;
-    lines = 0;
-    try {
-      mo.disconnect();
-      mo.observe(document.body || document.documentElement, { subtree: true, childList: true, attributes: true,
-        attributeFilter: ['class', 'style', 'hidden', 'aria-hidden', 'opened', 'open'] });
-    } catch (err) { log('observe failed', err && err.message); }
-    // What is on top in the middle of the screen right now (the dim layer, if it's up).
-    try {
-      const stack = document.elementsFromPoint(innerWidth / 2, innerHeight / 3).slice(0, 4).map(desc).join(' > ');
-      out('finger up, on top: ' + stack);
-    } catch (err) { /* ignore */ }
-    let last = performance.now();
-    let worst = 0;
-    let worstAt = 0;
-    (function frame() {
-      const t = performance.now();
-      if (t - last > worst) { worst = t - last; worstAt = t - t0; }
-      last = t;
-      if (t < until) { requestAnimationFrame(frame); return; }
-      mo.disconnect();
-      log('window done: longest frame gap ' + Math.round(worst) + 'ms at +' + Math.round(worstAt) + 'ms');
-    })();
+      const p = Math.min(1, ty / h);
+      scrim.style.setProperty('transition', 'opacity ' + (container.style.transitionDuration || '0s'), 'important');
+      scrim.style.setProperty('opacity', String(1 - p), 'important');
+      if (!logged && p >= 1) { logged = true; log('fading dim with sheet close'); }
+    } catch (err) { log('sync failed', err && err.message); }
   }
-  window.addEventListener('touchend', function (e) { if (!e.touches || !e.touches.length) start(); }, { passive: true, capture: true });
+  function watchPanel(panel) {
+    if (panel.__bytScrimWatch) return;
+    panel.__bytScrimWatch = true;
+    new MutationObserver(function (records) {
+      for (let i = 0; i < records.length; i++) {
+        const t = records[i].target;
+        if (t.classList && t.classList.contains('engagement-panel-container')) sync(t, panel);
+      }
+    }).observe(panel, { subtree: true, attributes: true, attributeFilter: ['style'] });
+  }
+  new MutationObserver(function (records) {
+    for (let i = 0; i < records.length; i++) {
+      const added = records[i].addedNodes;
+      for (let j = 0; j < added.length; j++) {
+        const n = added[j];
+        if (n.nodeType !== 1) continue;
+        try {
+          if (n.matches(PANEL)) watchPanel(n);
+          else if (n.querySelectorAll) Array.prototype.forEach.call(n.querySelectorAll(PANEL), watchPanel);
+        } catch (err) { /* ignore */ }
+      }
+    }
+  }).observe(document.documentElement, { childList: true, subtree: true });
 })();
 
 // ---- Feeds (Home, Subscriptions): going back shows the same feed, scrolled to where you were.
