@@ -70,6 +70,7 @@ Where to look in `fullscreen.js`:
 - **The video doesn't fill the screen, or the controls look wrong**: adjust the CSS block at the top of the file.
 - **The tab bar is flat again, a strip shows under it, or no tab is marked**: YouTube renamed `ytm-pivot-bar-renderer` or its items. The overlay logs `tab bar items: ...` once per page load; update the "Floating tab bar" CSS and `TABS` to match.
 - **Home or Subscriptions pauses at the bottom to load more again**: the overlay logs `[feed] Home: load more Npx above the bottom, from prefetch` (or `from network`). A small N means the early trigger stopped working: YouTube renamed `ytm-continuation-item-renderer`. `from network` on every page means the prefetch guessed the wrong token: check `nextToken`.
+- **The next Short slides in slowly again**: YouTube renamed the carousel `ytShortsCarouselCarouselItems`. The overlay's `[shorts] ... from finger up` lines name the element that slides (`slide end ... on ...`); update the selector in the "shorter slide" section.
 
 ## Opening YouTube links from other apps
 

@@ -692,6 +692,34 @@
   log('loaded');
 })();
 
+// ---- Shorts: shorter slide to the next Short. YouTube moves Shorts with a CSS transform
+// transition on the carousel and only starts the next video when that slide ends (loadstart
+// came 8-50ms after it). The slide usually takes ~200ms but sometimes 700ms+ (seen after
+// slower swipes), and the Short waited that long to start. So once the finger lifts, the
+// slide is capped at SETTLE_MS. Only after the finger lifts: while dragging, the carousel
+// must follow the finger without delay.
+(function () {
+  'use strict';
+  if (window.__bytShortsSettle) return;
+  window.__bytShortsSettle = true;
+  const SETTLE_MS = 150;
+  const st = document.createElement('style');
+  st.textContent = 'html.byt-shorts-settle .ytShortsCarouselCarouselItems { transition-duration: ' + SETTLE_MS + 'ms !important; }';
+  (document.head || document.documentElement).appendChild(st);
+  const root = document.documentElement;
+  let offTimer = 0;
+  document.addEventListener('touchstart', function () {
+    clearTimeout(offTimer);
+    root.classList.remove('byt-shorts-settle');
+  }, { passive: true, capture: true });
+  document.addEventListener('touchend', function () {
+    if (location.pathname.indexOf('/shorts') !== 0) return;
+    root.classList.add('byt-shorts-settle');
+    clearTimeout(offTimer);
+    offTimer = setTimeout(function () { root.classList.remove('byt-shorts-settle'); }, 1000);
+  }, { passive: true, capture: true });
+})();
+
 // ---- Shorts start timing (diagnostic). For each Short you swipe to, logs one line saying
 // where the wait went: when its player data was fetched (before the swipe means YouTube
 // preloaded it), when its <video> started loading, how many video-data requests went out,
@@ -793,10 +821,13 @@
   document.addEventListener('scrollend', function () {
     if (swipe && swipe.up) swipe.scrollEnd = now();
   }, { passive: true, capture: true });
-  document.addEventListener('transitionend', function (e) {
-    if (!swipe || !swipe.up || e.propertyName !== 'transform') return;
-    swipe.trans = now(); swipe.transEl = describe(e.target);
-  }, { passive: true, capture: true });
+  ['transitionend', 'transitioncancel', 'animationend'].forEach(function (type) {
+    document.addEventListener(type, function (e) {
+      if (!swipe || !swipe.up || !/carousel/i.test(describe(e.target))) return;
+      swipe.trans = now();
+      swipe.transEl = type + ' ' + (e.propertyName || e.animationName || '') + ' on ' + describe(e.target);
+    }, { passive: true, capture: true });
+  });
 
   const loadStart = new WeakMap();  // video -> time of its last loadstart
   document.addEventListener('loadstart', function (e) {
@@ -831,7 +862,7 @@
         log(visit.id + ' from finger up: url ' + fu(visit.t) +
           ' | scroll ' + (sw.scrolls ? fu(sw.firstScroll) + ' to ' + fu(sw.lastScroll) + ' (' + sw.scrolls + ' events on ' + sw.scrollEl + ')' : 'none') +
           ' | scrollend ' + fu(sw.scrollEnd) +
-          ' | transform transition end ' + (sw.trans ? fu(sw.trans) + ' on ' + sw.transEl : 'none') +
+          ' | slide end ' + (sw.trans ? fu(sw.trans) + ' (' + sw.transEl + ')' : 'none') +
           ' | video loadstart ' + fu(ls) + ' | playing ' + fu(t));
       }
     } catch (err) { log('timing failed', err); }
