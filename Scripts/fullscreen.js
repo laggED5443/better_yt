@@ -768,6 +768,36 @@
   window.addEventListener('popstate', onNavigate);
   onNavigate();
 
+  // The swipe itself: when the finger lifted, and how the page moved afterwards (scrolling
+  // or a CSS transition), to see whether YouTube waits for the movement to stop before it
+  // starts the next video. Listeners are passive and only record times.
+  let swipe = null;  // { up, scrolls, firstScroll, lastScroll, scrollEl, scrollEnd, trans, transEl }
+  const describe = function (el) {
+    if (!el || !el.tagName) return el === document ? 'document' : '?';
+    const cls = typeof el.className === 'string' && el.className.trim() ? '.' + el.className.trim().split(/\s+/)[0] : '';
+    return el.tagName.toLowerCase() + cls;
+  };
+  document.addEventListener('touchstart', function () {
+    if (!shortId()) return;
+    swipe = { up: 0, scrolls: 0, firstScroll: 0, lastScroll: 0, scrollEl: '', scrollEnd: 0, trans: 0, transEl: '' };
+  }, { passive: true, capture: true });
+  document.addEventListener('touchend', function () {
+    if (swipe && !swipe.up) swipe.up = now();
+  }, { passive: true, capture: true });
+  document.addEventListener('scroll', function (e) {
+    if (!swipe || !swipe.up) return;
+    const t = now();
+    if (!swipe.firstScroll) { swipe.firstScroll = t; swipe.scrollEl = describe(e.target); }
+    swipe.lastScroll = t; swipe.scrolls++;
+  }, { passive: true, capture: true });
+  document.addEventListener('scrollend', function () {
+    if (swipe && swipe.up) swipe.scrollEnd = now();
+  }, { passive: true, capture: true });
+  document.addEventListener('transitionend', function (e) {
+    if (!swipe || !swipe.up || e.propertyName !== 'transform') return;
+    swipe.trans = now(); swipe.transEl = describe(e.target);
+  }, { passive: true, capture: true });
+
   const loadStart = new WeakMap();  // video -> time of its last loadstart
   document.addEventListener('loadstart', function (e) {
     if (e.target instanceof HTMLVideoElement) loadStart.set(e.target, now());
@@ -793,6 +823,17 @@
         ' | player data ' + (pd ? 'requested ' + rel(pd.start) + ', done ' + rel(pd.end) : 'not seen') +
         ' | video loadstart ' + (ls ? rel(ls) : 'not seen') +
         ' | video requests: ' + before + ' in the 15s before, ' + after + ' after');
+      // Same events, measured from the finger lifting (a swipe that ended after the URL
+      // changed, or a Short opened without a swipe, has no finger-up time).
+      const sw = swipe;
+      if (sw && sw.up && sw.up <= visit.t + 2000) {
+        const fu = function (x) { return x ? Math.round(x - sw.up) + 'ms' : 'none'; };
+        log(visit.id + ' from finger up: url ' + fu(visit.t) +
+          ' | scroll ' + (sw.scrolls ? fu(sw.firstScroll) + ' to ' + fu(sw.lastScroll) + ' (' + sw.scrolls + ' events on ' + sw.scrollEl + ')' : 'none') +
+          ' | scrollend ' + fu(sw.scrollEnd) +
+          ' | transform transition end ' + (sw.trans ? fu(sw.trans) + ' on ' + sw.transEl : 'none') +
+          ' | video loadstart ' + fu(ls) + ' | playing ' + fu(t));
+      }
     } catch (err) { log('timing failed', err); }
   }, true);
 
