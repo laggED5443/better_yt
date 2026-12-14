@@ -52,6 +52,10 @@ final class BrowserViewController: UIViewController {
         webView.navigationDelegate = self
         webView.uiDelegate = self
         webView.allowsBackForwardNavigationGestures = true
+        // Transparent until the first page has drawn, so launch shows chromeColor instead of a
+        // white flash. didFinish makes it opaque: WebKit colours the scroll indicator only for
+        // an opaque web view (a transparent one always gets the black indicator, unreadable on
+        // the dark theme); opaque, it picks white over a dark page background.
         webView.isOpaque = false
         webView.backgroundColor = Self.chromeColor
         webView.scrollView.backgroundColor = Self.chromeColor
@@ -321,6 +325,10 @@ extension BrowserViewController: WKNavigationDelegate, WKUIDelegate {
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         refresh.endRefreshing()
+        if !webView.isOpaque {
+            webView.isOpaque = true
+            DebugLog.shared.add("web view opaque (scroll indicator follows page background)")
+        }
         // The scripts may have been installed before the view was in a window (inset 0 then).
         pushSafeBottom()
     }
@@ -338,6 +346,7 @@ extension BrowserViewController: WKNavigationDelegate, WKUIDelegate {
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
         DebugLog.shared.add("web content process terminated, reloading")
         setFullscreen(false, landscape: false)
+        webView.isOpaque = false // no white flash while the page redraws
         webView.reload()
     }
 
