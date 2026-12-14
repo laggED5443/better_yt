@@ -693,14 +693,16 @@
 })();
 
 // ---- Shorts: shorter slide to the next Short. YouTube moves Shorts with a CSS transform
-// transition on the carousel and only starts the next video when that slide ends (loadstart
-// came 8-50ms after it). The slide usually takes ~200ms but sometimes 700ms+ (seen after
-// slower swipes), and the Short waited that long to start. So once the finger lifts, a
-// carousel slide longer than SETTLE_MS is sped up to last SETTLE_MS. (A CSS rule for
-// transition-duration had no effect: YouTube starts the slide before it applies.) This works
-// on the running transition itself, via the Web Animations API, so how YouTube set it up
-// doesn't matter. Only after the finger lifts: while dragging, the carousel must follow the
-// finger.
+// transition on the carousel (300ms) and only starts the next video when that slide ends
+// (loadstart came 8-50ms after it), so a shorter slide starts the Short sooner.
+// The slide must get the short duration when it starts. Changing it while it runs (Web
+// Animations playbackRate) sped it up but sometimes froze it mid-slide and then snapped:
+// iOS runs it off the main thread. So a CSS rule caps it, switched on by a class set on the
+// earliest "finger lifted" event (pointerup, capture phase on window, which runs before
+// YouTube's own handlers; a document touchend was too late). Only after the finger lifts:
+// while dragging, the carousel must follow the finger.
+// Not worth retrying: dispatching a synthetic transitionend when the slide starts, so
+// YouTube would switch videos sooner. YouTube ignored it.
 (function () {
   'use strict';
   if (window.__bytShortsSettle) return;
@@ -710,57 +712,52 @@
     (window.__bytLog || console.log).apply(null, args);
   };
   const SETTLE_MS = 150;
-  const WATCH_MS = 600;  // how long after the finger lifts to look for the slide
-  // Not worth retrying: dispatching a synthetic transitionend when the slide starts, so YouTube
-  // would switch videos sooner. YouTube ignored it (loadstart still followed the real end),
-  // and fast flicks then froze mid-slide and snapped.
-  let down = false, upAt = 0;
-  const handled = new WeakSet();
-  const describe = function (el) {
-    if (!el || !el.tagName) return '?';
-    const cls = typeof el.className === 'string' && el.className.trim() ? '.' + el.className.trim().split(/\s+/)[0] : '';
-    return el.tagName.toLowerCase() + cls;
-  };
-  function check() {
-    if (down || !upAt || performance.now() - upAt > WATCH_MS || !document.getAnimations) return;
-    if (location.pathname.indexOf('/shorts') !== 0) return;
-    const anims = document.getAnimations();
-    for (let i = 0; i < anims.length; i++) {
-      const a = anims[i];
-      if (handled.has(a)) continue;
-      handled.add(a);
-      try {
-        const el = a.effect && a.effect.target;
-        const dur = Number(a.effect.getComputedTiming().duration) || 0;
-        const what = (a.transitionProperty || a.animationName || 'animation') + ' ' + Math.round(dur) + 'ms on ' + describe(el);
-        // Long-running ones (spinners, loops) started before the swipe: not ours.
-        if (!(Number(a.currentTime) < 150)) continue;
-        const carousel = el && typeof el.className === 'string' && /carousel/i.test(el.className);
-        if (carousel && dur > SETTLE_MS && a.playState === 'running') {
-          a.playbackRate = dur / SETTLE_MS;
-          log('slide sped up: ' + what + ' -> ' + SETTLE_MS + 'ms');
-        } else if (dur > 100) {
-          log('other animation after the swipe: ' + what);
-        }
-      } catch (e) { log('slide speed-up failed', e); }
+  const CAROUSEL = '.ytShortsCarouselCarouselItems';
+  const root = document.documentElement;
+  const st = document.createElement('style');
+  st.textContent = 'html.byt-shorts-settle ' + CAROUSEL + ' { transition-duration: ' + SETTLE_MS + 'ms !important; }';
+  (document.head || document.documentElement).appendChild(st);
+
+  let offTimer = 0, loggedDrag = false;
+  const onShorts = function () { return location.pathname.indexOf('/shorts') === 0; };
+  function fingerDown() {
+    clearTimeout(offTimer);
+    root.classList.remove('byt-shorts-settle');
+  }
+  function fingerUp() {
+    if (!onShorts() || root.classList.contains('byt-shorts-settle')) return;
+    // Once: how YouTube sets the carousel up during a drag (tells whether a permanent cap
+    // would be safe while dragging).
+    if (!loggedDrag) {
+      const el = document.querySelector(CAROUSEL);
+      if (el) {
+        loggedDrag = true;
+        const cs = getComputedStyle(el);
+        log('carousel at finger up: transition ' + cs.transitionProperty + ' ' + cs.transitionDuration + ', inline "' + (el.getAttribute('style') || '') + '"');
+      }
     }
+    root.classList.add('byt-shorts-settle');
+    clearTimeout(offTimer);
+    offTimer = setTimeout(function () { root.classList.remove('byt-shorts-settle'); }, 1000);
   }
-  function loop() {
-    check();
-    if (!down && upAt && performance.now() - upAt < WATCH_MS) requestAnimationFrame(loop);
-  }
-  document.addEventListener('touchstart', function () { down = true; }, { passive: true, capture: true });
-  document.addEventListener('touchend', function (e) {
-    if (e.touches && e.touches.length) return;
-    down = false;
-    if (location.pathname.indexOf('/shorts') !== 0) return;
-    upAt = performance.now();
-    requestAnimationFrame(loop);
+  window.addEventListener('pointerdown', fingerDown, { passive: true, capture: true });
+  window.addEventListener('touchstart', fingerDown, { passive: true, capture: true });
+  window.addEventListener('pointerup', fingerUp, { passive: true, capture: true });
+  window.addEventListener('touchend', function (e) { if (!e.touches || !e.touches.length) fingerUp(); }, { passive: true, capture: true });
+
+  // Log what each slide actually got (read only, nothing is changed).
+  document.addEventListener('transitionrun', function (e) {
+    if (!onShorts() || e.propertyName !== 'transform' || !e.target.matches || !e.target.matches(CAROUSEL)) return;
+    try {
+      const anims = e.target.getAnimations ? e.target.getAnimations() : [];
+      for (let i = 0; i < anims.length; i++) {
+        if (anims[i].transitionProperty !== 'transform') continue;
+        const dur = Math.round(Number(anims[i].effect.getComputedTiming().duration) || 0);
+        log('slide: ' + dur + 'ms' + (dur > SETTLE_MS ? ' (cap missed)' : ''));
+      }
+    } catch (err) { /* ignore */ }
   }, { passive: true, capture: true });
-  // Catch the slide the moment it starts, not a frame later.
-  document.addEventListener('transitionrun', check, { passive: true, capture: true });
-  document.addEventListener('transitionstart', check, { passive: true, capture: true });
-  log('slide speed-up loaded (' + (document.getAnimations ? 'ok' : 'no getAnimations') + ')');
+  log('slide cap loaded');
 })();
 
 // ---- Shorts start timing (diagnostic). For each Short you swipe to, logs one line saying
