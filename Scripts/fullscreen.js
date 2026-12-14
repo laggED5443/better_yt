@@ -848,11 +848,14 @@
   document.addEventListener('touchstart', function () {
     if (!shortId()) return;
     swipe = { up: 0, scrolls: 0, firstScroll: 0, lastScroll: 0, scrollEl: '', scrollEnd: 0, trans: 0, transEl: '',
-      run: 0, gap: 0, gapAt: 0 };
+      run: 0, gap: 0, gapAt: 0, json: null };
   }, { passive: true, capture: true });
   document.addEventListener('touchend', function () {
     if (!swipe || swipe.up) return;
     swipe.up = now();
+    const jc = window.__bytJsonCost;
+    if (jc) swipe.json = { ms: jc.ms, n: jc.n, max: jc.maxMs };
+    if (jc) jc.maxMs = 0;  // so "max" below is the largest one during this swipe
     // Frame gaps for 1s after the finger lifts: a long gap means the page was busy
     // (nothing could be drawn or handled), not that YouTube chose to wait.
     const sw = swipe;
@@ -920,6 +923,9 @@
           ' | slide end ' + (sw.trans ? fu(sw.trans) + ' (' + sw.transEl + ')' : 'none') +
           ' | slide start ' + fu(sw.run) +
           ' | longest frame gap ' + Math.round(sw.gap) + 'ms at ' + Math.round(sw.gapAt) + 'ms' +
+          (sw.json && window.__bytJsonCost ? ' | JSON hooks ' + Math.round(window.__bytJsonCost.ms - sw.json.ms) + 'ms in ' +
+            (window.__bytJsonCost.n - sw.json.n) + ' parses (largest ' + Math.round(window.__bytJsonCost.maxMs) + 'ms, ' +
+            Math.round(window.__bytJsonCost.maxLen / 1024) + ' KB)' : '') +
           ' | video loadstart ' + fu(ls) + ' | playing ' + fu(t));
       }
     } catch (err) { log('timing failed', err); }
