@@ -401,6 +401,10 @@
     html.byt-watch:not(.byt-fs-active) header.mobile-topbar-header { background-color: #fff !important; }
     @media (prefers-color-scheme: dark) {
       html.byt-watch:not(.byt-fs-active) header.mobile-topbar-header { background-color: #0f0f0f !important; }
+      /* WebKit picks the native scroll indicator's colour from the page's root background:
+         white over a dark one, black otherwise. YouTube paints its dark background on inner
+         elements, so the root looked light and the indicator was black on #0f0f0f. */
+      html { background-color: #0f0f0f !important; color-scheme: dark; }
     }
   `;
   function updateWatchClass() {
