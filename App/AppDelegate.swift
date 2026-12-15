@@ -40,7 +40,7 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         self.browser = browser
     }
 
-    // Background playback: background.js starts PiP on resign and resumes if iOS pauses the video.
+    // Background playback: background.js resumes the video if iOS pauses it as the app leaves the screen.
     func sceneWillResignActive(_ scene: UIScene) { browser?.appStateChanged("resign") }
     func sceneDidEnterBackground(_ scene: UIScene) { browser?.appStateChanged("background") }
     func sceneDidBecomeActive(_ scene: UIScene) { browser?.appStateChanged("active") }

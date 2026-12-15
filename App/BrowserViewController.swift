@@ -174,7 +174,6 @@ final class BrowserViewController: UIViewController {
     // MARK: - Background playback
 
     /// Tells background.js where the app is: "resign", "background", "lock" or "active".
-    /// evaluateJavaScript runs as a user gesture, which is what lets the page start PiP.
     func appStateChanged(_ state: String) {
         guard ready, webView != nil else { return }
         DebugLog.shared.add("app state: \(state)")
