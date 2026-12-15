@@ -139,8 +139,10 @@
   // ---- 3b. PiP button next to the player's settings gear
   // A tap is a real user gesture while the app is fully active, which is what PiP needs:
   // unlike the attempt on 'resign', it works every time. A PiP started here belongs to the user,
-  // so returning to the app doesn't close it (see manualPip in __bytApp).
+  // so it stays open while the user browses inside the app. Once the app has really been in the
+  // background, coming back returns it to the player (a Control Center pull-down doesn't count).
   let manualPip = null;
+  let wasInBackground = false;
   // Built with DOM calls: YouTube enforces Trusted Types, so assigning an HTML string to
   // innerHTML throws.
   function pipIcon() {
@@ -280,12 +282,21 @@
       if (state === 'active') {
         keepPlaying = null;
         exitPip();
+        if (wasInBackground && manualPip) {
+          const mv = manualPip;
+          manualPip = null;
+          try {
+            if (mode(mv) !== 'inline') { setMode(mv, 'inline'); log('PiP button: back in the player on return'); }
+          } catch (e) { log('PiP: return to player failed', e); }
+        }
+        wasInBackground = false;
         log('active (was ' + prev + ')');
         // bridge.js re-checks the theme on this (the app-switcher snapshots flip it while away).
         try { window.dispatchEvent(new Event('byt-visibility')); } catch (e) { /* ignore */ }
         return;
       }
       transitionAt = Date.now();
+      if (state === 'background' || state === 'lock') wasInBackground = true;
       const v = playingVideo() || (keepPlaying && !keepPlaying.paused ? keepPlaying : null);
       if (v) keepPlaying = v;
       log(state + ': ' + (keepPlaying ? 'video ' + (keepPlaying.paused ? 'paused' : 'playing') + ', mode ' + mode(keepPlaying) : 'no video playing'));
