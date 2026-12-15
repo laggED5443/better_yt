@@ -282,15 +282,40 @@
   Element.prototype.requestFullscreen = function () { enter(this); return Promise.resolve(); };
   Element.prototype.webkitRequestFullscreen = function () { enter(this); };
   Element.prototype.webkitRequestFullScreen = Element.prototype.webkitRequestFullscreen;
-  D.exitFullscreen = function () { exit('page called exitFullscreen: ' + callerStack()); return Promise.resolve(); };
-  D.webkitExitFullscreen = function () { exit('page called webkitExitFullscreen: ' + callerStack()); };
+  // Going home starts PiP (background.js), and YouTube's player answers PiP by leaving
+  // fullscreen. By then the app is resigning and iOS refuses the rotation back to portrait,
+  // so the app came back with the page laid out for one orientation and the window in the
+  // other. So while the app is away the page's exit is ignored; on return the page is told
+  // again that it's still fullscreen.
+  let exitIgnoredWhileAway = false;
+  function appAway() {
+    return !!(window.__bytAppState && window.__bytAppState() !== 'active');
+  }
+  function pageExit(reason) {
+    if (fsEl && appAway()) {
+      exitIgnoredWhileAway = true;
+      log('kept fullscreen while app is away (' + window.__bytAppState() + '): ' + reason);
+      return;
+    }
+    exit(reason);
+  }
+  window.addEventListener('byt-visibility', function () {
+    if (!exitIgnoredWhileAway || appAway()) return;
+    exitIgnoredWhileAway = false;
+    if (!fsEl) return;
+    log('back in the app: still fullscreen, telling the page again');
+    fire(reqEl || fsEl);
+  });
+
+  D.exitFullscreen = function () { pageExit('page called exitFullscreen: ' + callerStack()); return Promise.resolve(); };
+  D.webkitExitFullscreen = function () { pageExit('page called webkitExitFullscreen: ' + callerStack()); };
   D.webkitCancelFullScreen = D.webkitExitFullscreen;
 
   // Block the hand-off to Apple's native video player.
   const V = HTMLVideoElement.prototype;
   V.webkitEnterFullscreen = function () { enter(this.closest(PLAYER) || this.parentElement); };
   V.webkitEnterFullScreen = V.webkitEnterFullscreen;
-  V.webkitExitFullscreen = function () { exit('video.webkitExitFullscreen: ' + callerStack()); };
+  V.webkitExitFullscreen = function () { pageExit('video.webkitExitFullscreen: ' + callerStack()); };
   V.webkitExitFullScreen = V.webkitExitFullscreen;
   getter(V, 'webkitSupportsFullscreen', function () { return true; });
   getter(V, 'webkitDisplayingFullscreen', function () { return !!fsEl; });
