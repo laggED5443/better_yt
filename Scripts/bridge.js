@@ -14,7 +14,8 @@
   // Cheap formatting: YouTube sometimes logs huge objects, and stringifying them whole
   // on every call costs real time on the phone. Objects get a shallow one-line summary.
   function short(a) {
-    if (a instanceof Error) return String(a.stack || a.message).slice(0, 800);
+    // WebKit's stack has no "Name: message" first line, so add it.
+    if (a instanceof Error) return (a.name + ': ' + a.message + ' @ ' + (a.stack || '')).slice(0, 800);
     if (a && typeof a === 'object') {
       try {
         const keys = Object.keys(a);

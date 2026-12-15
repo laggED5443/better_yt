@@ -141,9 +141,24 @@
   // unlike the attempt on 'resign', it works every time. A PiP started here belongs to the user,
   // so returning to the app doesn't close it (see manualPip in __bytApp).
   let manualPip = null;
-  const PIP_ICON = '<svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" style="fill:currentColor">' +
-    '<path d="M3 5h18a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1zm1 2v10h16V7H4z"/>' +
-    '<path d="M12 11h7v6h-7z"/></svg>';
+  // Built with DOM calls: YouTube enforces Trusted Types, so assigning an HTML string to
+  // innerHTML throws.
+  function pipIcon() {
+    const NS = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(NS, 'svg');
+    svg.setAttribute('viewBox', '0 0 24 24');
+    svg.setAttribute('width', '24');
+    svg.setAttribute('height', '24');
+    svg.setAttribute('aria-hidden', 'true');
+    svg.style.fill = 'currentColor';
+    ['M3 5h18a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1zm1 2v10h16V7H4z',
+     'M12 11h7v6h-7z'].forEach(function (d) {
+      const path = document.createElementNS(NS, 'path');
+      path.setAttribute('d', d);
+      svg.appendChild(path);
+    });
+    return svg;
+  }
   function shown(el) {
     for (let n = el; n && n !== document.documentElement; n = n.parentElement) {
       const cs = getComputedStyle(n);
@@ -205,13 +220,16 @@
       b.className = 'byt-pip-button';
       b.type = 'button';
       b.setAttribute('aria-label', 'Picture in Picture');
-      b.innerHTML = PIP_ICON;
+      b.appendChild(pipIcon());
       b.addEventListener('touchstart', onPipTouchStart, { capture: true, passive: true });
       b.addEventListener('touchend', onPipTap, true);
       b.addEventListener('click', onPipTap, true);
       gear.parentElement.insertBefore(b, gear);
       log('PiP button added');
-    } catch (e) { log('PiP button insert failed', e); }
+    } catch (e) {
+      // Once per page, not every second.
+      if (noGearLogged !== 'failed ' + location.href) { noGearLogged = 'failed ' + location.href; log('PiP button insert failed', e); }
+    }
   }
   setInterval(ensurePipButton, 1000);
   try {
