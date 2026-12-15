@@ -81,6 +81,9 @@
   try {
     const mq = window.matchMedia('(prefers-color-scheme: dark)');
     const realHidden = function () { return window.__bytHidden ? window.__bytHidden() : document.hidden; };
+    const away = function () {
+      return realHidden() || (window.__bytAppState ? window.__bytAppState() !== 'active' : false);
+    };
     const DARK = 0x40000000;
     window.__bytLog('[theme] system prefers', mq.matches ? 'dark' : 'light');
 
@@ -132,7 +135,7 @@
     let timer = 0;
     const reloadWhenIdle = function () {
       if (!mismatch()) { clearInterval(timer); timer = 0; return; }
-      if (realHidden() || busy()) {
+      if (away() || busy()) {
         if (!timer) {
           window.__bytLog('[theme] reload waits until the video stops');
           timer = setInterval(reloadWhenIdle, 500);
@@ -144,10 +147,22 @@
       window.__bytLog('[theme] reloading for', mq.matches ? 'dark' : 'light');
       location.reload();
     };
+    // While the app leaves the screen, iOS renders its app-switcher snapshots in both
+    // appearances, so the media query flips light -> dark (or back) within a second. Ignore
+    // changes while away; a real switch (made in Settings) is caught on return below.
+    let settle = 0;
     mq.addEventListener('change', function (e) {
-      window.__bytLog('[theme] system switched to', e.matches ? 'dark' : 'light');
-      fixCookie();
-      reloadWhenIdle();
+      if (away()) {
+        window.__bytLog('[theme] system switched to', e.matches ? 'dark' : 'light', 'while away, ignored');
+        return;
+      }
+      clearTimeout(settle);
+      settle = setTimeout(function () {
+        if (away()) return;
+        window.__bytLog('[theme] system switched to', mq.matches ? 'dark' : 'light');
+        fixCookie();
+        reloadWhenIdle();
+      }, 600);
     });
     // Changing the theme from the Settings app backgrounds us; re-check on return.
     // background.js hides visibility changes from the page (YouTube pauses on them) and

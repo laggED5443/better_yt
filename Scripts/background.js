@@ -73,34 +73,65 @@
   function mode(v) { return (v && v.webkitPresentationMode) || 'n/a'; }
 
   // ---- 3. PiP
-  let pipVideo = null;
-  function enterPip(v) {
+  // Seen on the phone: PiP often opens and drops straight back to inline on the first request,
+  // and leaving PiP on return finishes late (the mode still reads picture-in-picture a second
+  // later). So we always re-request rather than trusting the reported mode, and try again on
+  // 'background' (also a user gesture from native) if the first request fell back.
+  const V = HTMLVideoElement.prototype;
+  const origSetMode = V.webkitSetPresentationMode;
+  let ours = false;     // true while we call webkitSetPresentationMode ourselves
+  let pipVideo = null;  // the video we put (or want) in PiP
+  let pipTries = 0;
+  if (typeof origSetMode === 'function') {
+    // Anyone else switching modes gets logged with a stack; while we're away from the
+    // foreground, the page may not pull our PiP back inline.
+    V.webkitSetPresentationMode = function (m) {
+      if (!ours) {
+        let stack = '';
+        try { stack = (new Error().stack || '').split('\n').slice(1, 4).join(' | '); } catch (e) { /* ignore */ }
+        if (m === 'inline' && appState !== 'active' && this === pipVideo) {
+          log('PiP: page asked for inline while away, ignored: ' + stack);
+          return;
+        }
+        log('PiP: page asked for ' + m + ': ' + stack);
+      }
+      return origSetMode.apply(this, arguments);
+    };
+  }
+  function setMode(v, m) {
+    ours = true;
+    try { origSetMode.call(v, m); } finally { ours = false; }
+  }
+  function enterPip(v, why) {
     try {
-      if (typeof v.webkitSetPresentationMode !== 'function') { log('PiP: webkitSetPresentationMode missing'); return; }
+      if (typeof origSetMode !== 'function') { log('PiP: webkitSetPresentationMode missing'); return; }
       if (v.webkitSupportsPresentationMode && !v.webkitSupportsPresentationMode('picture-in-picture')) {
         log('PiP: not supported for this video'); return;
       }
       if (v.disablePictureInPicture) v.disablePictureInPicture = false;
       v.removeAttribute('disablepictureinpicture');
-      if (mode(v) === 'picture-in-picture') { pipVideo = v; return; }
-      v.webkitSetPresentationMode('picture-in-picture');
       pipVideo = v;
-      log('PiP: requested (mode now ' + mode(v) + ')');
+      pipTries++;
+      const before = mode(v);
+      setMode(v, 'picture-in-picture');
+      log('PiP: requested on ' + why + ', try ' + pipTries + ' (mode was ' + before + ')');
     } catch (e) { log('PiP: enter failed', e); }
   }
   function exitPip() {
     const v = pipVideo;
     pipVideo = null;
+    pipTries = 0;
     if (!v) return;
     try {
-      if (mode(v) === 'picture-in-picture') {
-        v.webkitSetPresentationMode('inline');
+      if (mode(v) !== 'inline') {
+        setMode(v, 'inline');
         log('PiP: back inline');
       }
     } catch (e) { log('PiP: exit failed', e); }
   }
   document.addEventListener('webkitpresentationmodechanged', function (e) {
-    log('presentation mode -> ' + mode(e.target) + (e.target.paused ? ' (paused)' : ' (playing)'));
+    log('presentation mode -> ' + mode(e.target) + (e.target.paused ? ' (paused)' : ' (playing)') +
+      (appState !== 'active' ? ' while ' + appState : ''));
   }, true);
 
   // ---- 4. Resume after an involuntary pause
@@ -134,6 +165,7 @@
   }, true);
 
   // ---- 5. App state from native
+  window.__bytAppState = function () { return appState; };
   window.__bytApp = function (state) {
     try {
       const prev = appState;
@@ -142,13 +174,18 @@
         keepPlaying = null;
         exitPip();
         log('active (was ' + prev + ')');
+        // bridge.js re-checks the theme on this (the app-switcher snapshots flip it while away).
+        try { window.dispatchEvent(new Event('byt-visibility')); } catch (e) { /* ignore */ }
         return;
       }
       transitionAt = Date.now();
       const v = playingVideo() || (keepPlaying && !keepPlaying.paused ? keepPlaying : null);
       if (v) keepPlaying = v;
       log(state + ': ' + (keepPlaying ? 'video ' + (keepPlaying.paused ? 'paused' : 'playing') + ', mode ' + mode(keepPlaying) : 'no video playing'));
-      if (state === 'resign' && v) enterPip(v);
+      if (state === 'resign' && v) enterPip(v, 'resign');
+      else if (state === 'background' && v && pipTries > 0 && pipTries < 2 && mode(v) !== 'picture-in-picture') {
+        enterPip(v, 'background');
+      }
     } catch (e) { log('state ' + state + ' failed', e); }
   };
 

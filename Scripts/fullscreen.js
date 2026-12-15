@@ -398,9 +398,11 @@
        top moved the title, comments and cards over that background and they showed through
        the bar until YouTube faded it in (~0.3 s, longer when frames lag). Keep it solid in
        the same colour (#0f0f0f dark, white light: the theme follows the system). */
-    html.byt-watch:not(.byt-fs-active) header.mobile-topbar-header { background-color: #fff !important; }
+    /* The page's own background token follows the theme the page actually rendered, which can
+       differ from the system setting for a moment (iOS flips it while snapshotting the app). */
+    html.byt-watch:not(.byt-fs-active) header.mobile-topbar-header { background-color: var(--yt-spec-base-background, #fff) !important; }
     @media (prefers-color-scheme: dark) {
-      html.byt-watch:not(.byt-fs-active) header.mobile-topbar-header { background-color: #0f0f0f !important; }
+      html.byt-watch:not(.byt-fs-active) header.mobile-topbar-header { background-color: var(--yt-spec-base-background, #0f0f0f) !important; }
       /* WebKit picks the native scroll indicator's colour from the page's root background
          (once the app has made the web view opaque): white over a dark one, black otherwise.
          Make sure the root really is dark, not just YouTube's inner elements. */
