@@ -131,9 +131,97 @@
     } catch (e) { log('PiP: exit failed', e); }
   }
   document.addEventListener('webkitpresentationmodechanged', function (e) {
+    if (e.target === manualPip && mode(e.target) === 'inline') manualPip = null;
     log('presentation mode -> ' + mode(e.target) + (e.target.paused ? ' (paused)' : ' (playing)') +
       (appState !== 'active' ? ' while ' + appState : ''));
   }, true);
+
+  // ---- 3b. PiP button next to the player's settings gear
+  // A tap is a real user gesture while the app is fully active, which is what PiP needs:
+  // unlike the attempt on 'resign', it works every time. A PiP started here belongs to the user,
+  // so returning to the app doesn't close it (see manualPip in __bytApp).
+  let manualPip = null;
+  const PIP_ICON = '<svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" style="fill:currentColor">' +
+    '<path d="M3 5h18a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1zm1 2v10h16V7H4z"/>' +
+    '<path d="M12 11h7v6h-7z"/></svg>';
+  function shown(el) {
+    for (let n = el; n && n !== document.documentElement; n = n.parentElement) {
+      const cs = getComputedStyle(n);
+      if (cs.display === 'none' || cs.visibility === 'hidden' || parseFloat(cs.opacity) < 0.1) return false;
+    }
+    return true;
+  }
+  function playerVideo(btn) {
+    const box = btn.closest('#player-container-id, ytm-player, .player-container') || document;
+    return box.querySelector('video') || document.querySelector('#movie_player video, video');
+  }
+  // Handled on touchend as well as click: the player may cancel the touch (it uses taps to
+  // show and hide its controls), and then no click arrives. Both count as user gestures.
+  let tapX = 0, tapY = 0, lastTapAt = 0;
+  function onPipTouchStart(e) {
+    const t = e.touches[0];
+    if (t) { tapX = t.clientX; tapY = t.clientY; }
+  }
+  function onPipTap(e) {
+    const btn = e.currentTarget;
+    // While the controls are faded out, a tap should just bring them back, as on YouTube's own buttons.
+    if (!shown(btn)) return;
+    if (e.type === 'touchend') {
+      const t = e.changedTouches[0];
+      if (!t || Math.abs(t.clientX - tapX) > 12 || Math.abs(t.clientY - tapY) > 12) return; // a drag
+      lastTapAt = Date.now();
+    } else if (Date.now() - lastTapAt < 700) {
+      e.preventDefault(); e.stopPropagation(); return; // the click after a touchend we handled
+    }
+    e.preventDefault();
+    e.stopPropagation();
+    const v = playerVideo(btn);
+    if (!v) { log('PiP button: no video'); return; }
+    try {
+      if (mode(v) === 'picture-in-picture') {
+        manualPip = null;
+        setMode(v, 'inline');
+        log('PiP button: back inline');
+      } else {
+        if (v.disablePictureInPicture) v.disablePictureInPicture = false;
+        v.removeAttribute('disablepictureinpicture');
+        manualPip = v;
+        setMode(v, 'picture-in-picture');
+        log('PiP button: requested');
+      }
+    } catch (err) { log('PiP button failed', err); }
+  }
+  let noGearLogged = '';
+  function ensurePipButton() {
+    try {
+      if (!/^\/watch/.test(location.pathname)) return;
+      const gear = document.querySelector('.player-settings-icon');
+      if (!gear || !gear.parentElement) {
+        if (noGearLogged !== location.href) { noGearLogged = location.href; log('PiP button: no settings button to sit next to'); }
+        return;
+      }
+      if (gear.parentElement.querySelector('.byt-pip-button')) return;
+      const b = document.createElement('button');
+      b.className = 'byt-pip-button';
+      b.type = 'button';
+      b.setAttribute('aria-label', 'Picture in Picture');
+      b.innerHTML = PIP_ICON;
+      b.addEventListener('touchstart', onPipTouchStart, { capture: true, passive: true });
+      b.addEventListener('touchend', onPipTap, true);
+      b.addEventListener('click', onPipTap, true);
+      gear.parentElement.insertBefore(b, gear);
+      log('PiP button added');
+    } catch (e) { log('PiP button insert failed', e); }
+  }
+  setInterval(ensurePipButton, 1000);
+  try {
+    const style = document.createElement('style');
+    style.textContent = '.byt-pip-button { display: inline-flex; align-items: center; justify-content: center;' +
+      ' width: 48px; height: 48px; margin: 0; padding: 0; border: 0; background: transparent;' +
+      ' color: #fff; -webkit-tap-highlight-color: transparent; flex: none; }' +
+      ' .byt-pip-button svg { filter: drop-shadow(0 0 2px rgba(0,0,0,.6)); }';
+    (document.head || document.documentElement).appendChild(style);
+  } catch (e) { /* ignore */ }
 
   // ---- 4. Resume after an involuntary pause
   // iOS (or the page) may pause the video as the app leaves the screen. A pause within
@@ -183,7 +271,8 @@
       const v = playingVideo() || (keepPlaying && !keepPlaying.paused ? keepPlaying : null);
       if (v) keepPlaying = v;
       log(state + ': ' + (keepPlaying ? 'video ' + (keepPlaying.paused ? 'paused' : 'playing') + ', mode ' + mode(keepPlaying) : 'no video playing'));
-      if (state === 'resign' && v) enterPip(v, 'resign');
+      // Already in a PiP the user started with the button: it carries on by itself.
+      if (state === 'resign' && v && !(v === manualPip && mode(v) === 'picture-in-picture')) enterPip(v, 'resign');
     } catch (e) { log('state ' + state + ' failed', e); }
   };
 
