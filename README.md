@@ -6,7 +6,7 @@ A personal iOS app that plays YouTube (m.youtube.com) without ads.
 - **YouTube's own player in fullscreen**: caption language, quality, speed and chapters all keep working, instead of Apple's stripped-down native player taking over.
 - **Forced landscape** in fullscreen, even with rotation lock on. Vertical videos stay in portrait.
 - Swipe up on the player to go fullscreen, swipe down to exit.
-- **Keeps playing when you leave the app**: the sound carries on on the Home Screen and when the phone is locked. For Picture in Picture, tap the PiP button next to the player's settings gear, then leave the app (iOS only starts PiP reliably from a tap; starting it automatically on leaving works only sometimes). Video sound also plays with the silent switch on.
+- **Keeps playing when you leave the app**: the sound carries on on the Home Screen and when the phone is locked. For Picture in Picture, tap the PiP button next to the player's settings gear, then leave the app. Leaving the app doesn't start PiP by itself. Video sound also plays with the silent switch on.
 - The page runs to the bottom of the screen. YouTube's tab bar floats above the home indicator as a rounded, see-through bar that marks the current page and slides away while you scroll down.
 - Home and Subscriptions scroll as one continuous page: the next batch of videos is fetched ahead of time and added before you reach the bottom.
 
@@ -90,7 +90,7 @@ Where to look in `fullscreen.js`:
 
 Where to look in `background.js`:
 - **The PiP button is missing**: the overlay logs `PiP button: no settings button to sit next to`, meaning YouTube renamed `.player-settings-icon`. Update `ensurePipButton`.
-- **The video stops when you leave the app or lock the phone**: the overlay logs `app state: resign / background / lock / active` from the app and `[background] ...` lines from the script. `paused N ms after ..., resuming` followed by `resume attempt ... refused` means iOS paused it and won't let the page restart it. No `PiP: requested` line means no playing video was found when the app left the screen.
+- **The video stops when you leave the app or lock the phone**: the overlay logs `app state: resign / background / lock / active` from the app and `[background] ...` lines from the script. `paused N ms after ..., resuming` followed by `resume attempt ... refused` means iOS paused it and won't let the page restart it. `no video playing` means no playing video was found when the app left the screen.
 
 ## Opening YouTube links from other apps
 

@@ -1,5 +1,7 @@
-// background.js: keeps a video playing when the app leaves the screen. Going home (phone
-// unlocked) puts it in Picture in Picture; locking the phone keeps the audio going.
+// background.js: keeps a video playing when the app leaves the screen (audio when going home
+// or locking the phone), and adds a PiP button to the player. Leaving the app doesn't start
+// PiP by itself: YouTube's player leaves fullscreen when PiP starts, and by then iOS refuses
+// the rotation back, so the app came back with the video mis-sized. The button covers it.
 //
 // The app tells us its state through window.__bytApp(state):
 //   'resign'     about to leave the foreground (home swipe, app switcher, lock, but also a
@@ -7,11 +9,6 @@
 //   'background' fully in the background
 //   'lock'       the screen locked (may arrive before or after 'background', or not at all)
 //   'active'     back in the foreground
-//
-// Why PiP starts on 'resign': WKWebView never auto-enters PiP from an inline <video> (only
-// from Apple's native fullscreen player, which fullscreen.js deliberately blocks), and asking
-// once the page is already hidden is too late. Native calls us through evaluateJavaScript,
-// which WebKit runs as a user gesture, so webkitSetPresentationMode is allowed.
 (function () {
   'use strict';
   if (window.__bytBackgroundPlay) return;
@@ -73,27 +70,15 @@
   function mode(v) { return (v && v.webkitPresentationMode) || 'n/a'; }
 
   // ---- 3. PiP
-  // Seen on the phone: PiP often opens and drops straight back to inline on the first request,
-  // and leaving PiP on return finishes late (the mode still reads picture-in-picture a second
-  // later). So we always re-request rather than trusting the reported mode. Never request it
-  // on 'background': WebKit then reports picture-in-picture but iOS shows no window, and the
-  // page shows "playing in Picture in Picture" with no video for ~4 s after returning.
+  // Mode changes by anyone but us get logged with a stack.
   const V = HTMLVideoElement.prototype;
   const origSetMode = V.webkitSetPresentationMode;
   let ours = false;     // true while we call webkitSetPresentationMode ourselves
-  let pipVideo = null;  // the video we put (or want) in PiP
-  let pipTries = 0;
   if (typeof origSetMode === 'function') {
-    // Anyone else switching modes gets logged with a stack; while we're away from the
-    // foreground, the page may not pull our PiP back inline.
     V.webkitSetPresentationMode = function (m) {
       if (!ours) {
         let stack = '';
         try { stack = (new Error().stack || '').split('\n').slice(1, 4).join(' | '); } catch (e) { /* ignore */ }
-        if (m === 'inline' && appState !== 'active' && this === pipVideo) {
-          log('PiP: page asked for inline while away, ignored: ' + stack);
-          return;
-        }
         log('PiP: page asked for ' + m + ': ' + stack);
       }
       return origSetMode.apply(this, arguments);
@@ -103,33 +88,6 @@
     ours = true;
     try { origSetMode.call(v, m); } finally { ours = false; }
   }
-  function enterPip(v, why) {
-    try {
-      if (typeof origSetMode !== 'function') { log('PiP: webkitSetPresentationMode missing'); return; }
-      if (v.webkitSupportsPresentationMode && !v.webkitSupportsPresentationMode('picture-in-picture')) {
-        log('PiP: not supported for this video'); return;
-      }
-      if (v.disablePictureInPicture) v.disablePictureInPicture = false;
-      v.removeAttribute('disablepictureinpicture');
-      pipVideo = v;
-      pipTries++;
-      const before = mode(v);
-      setMode(v, 'picture-in-picture');
-      log('PiP: requested on ' + why + ', try ' + pipTries + ' (mode was ' + before + ')');
-    } catch (e) { log('PiP: enter failed', e); }
-  }
-  function exitPip() {
-    const v = pipVideo;
-    pipVideo = null;
-    pipTries = 0;
-    if (!v) return;
-    try {
-      if (mode(v) !== 'inline') {
-        setMode(v, 'inline');
-        log('PiP: back inline');
-      }
-    } catch (e) { log('PiP: exit failed', e); }
-  }
   document.addEventListener('webkitpresentationmodechanged', function (e) {
     if (e.target === manualPip && mode(e.target) === 'inline') manualPip = null;
     log('presentation mode -> ' + mode(e.target) + (e.target.paused ? ' (paused)' : ' (playing)') +
@@ -137,8 +95,8 @@
   }, true);
 
   // ---- 3b. PiP button next to the player's settings gear
-  // A tap is a real user gesture while the app is fully active, which is what PiP needs:
-  // unlike the attempt on 'resign', it works every time. A PiP started here belongs to the user,
+  // A tap is a real user gesture while the app is fully active, which is what PiP needs
+  // (WKWebView never enters PiP by itself from an inline <video>). A PiP started here belongs to the user,
   // so it stays open while the user browses inside the app. Once the app has really been in the
   // background, coming back returns it to the player (a Control Center pull-down doesn't count).
   let manualPip = null;
@@ -281,7 +239,6 @@
       appState = state;
       if (state === 'active') {
         keepPlaying = null;
-        exitPip();
         if (wasInBackground && manualPip) {
           const mv = manualPip;
           manualPip = null;
@@ -300,8 +257,6 @@
       const v = playingVideo() || (keepPlaying && !keepPlaying.paused ? keepPlaying : null);
       if (v) keepPlaying = v;
       log(state + ': ' + (keepPlaying ? 'video ' + (keepPlaying.paused ? 'paused' : 'playing') + ', mode ' + mode(keepPlaying) : 'no video playing'));
-      // Already in a PiP the user started with the button: it carries on by itself.
-      if (state === 'resign' && v && !(v === manualPip && mode(v) === 'picture-in-picture')) enterPip(v, 'resign');
     } catch (e) { log('state ' + state + ' failed', e); }
   };
 
