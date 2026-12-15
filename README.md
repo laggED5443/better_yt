@@ -65,6 +65,7 @@ Each install:
 2. In WSL, run `python3 tools/log_receiver.py` and leave it running. It prints the address to enter on the phone.
 3. To check the phone can reach it, open `http://<that address>:8765/` in Safari. It should say the receiver is running.
 4. In the overlay, tap **Send to PC** and enter the address. The first time, iOS asks for local network access: allow it and tap Send again. If the PC's IP changes later, long-press the button to update it.
+5. If sending fails with "The Internet connection appears to be offline" even though Local Network access is on, a DNS profile or VPN on the phone is blocking it (an AdGuard DNS profile did). Turn it off while sending.
 
 ## Fixing the ad blocker when YouTube changes
 
