@@ -39,6 +39,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_GET(self):
+        # Printed so a reachability check from the phone's Safari shows up here.
+        print(f"GET {self.path} from {self.client_address[0]}", flush=True)
         self._reply(200, "BetterYT log receiver is running.\n")
 
     def do_POST(self):
