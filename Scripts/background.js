@@ -75,8 +75,9 @@
   // ---- 3. PiP
   // Seen on the phone: PiP often opens and drops straight back to inline on the first request,
   // and leaving PiP on return finishes late (the mode still reads picture-in-picture a second
-  // later). So we always re-request rather than trusting the reported mode, and try again on
-  // 'background' (also a user gesture from native) if the first request fell back.
+  // later). So we always re-request rather than trusting the reported mode. Never request it
+  // on 'background': WebKit then reports picture-in-picture but iOS shows no window, and the
+  // page shows "playing in Picture in Picture" with no video for ~4 s after returning.
   const V = HTMLVideoElement.prototype;
   const origSetMode = V.webkitSetPresentationMode;
   let ours = false;     // true while we call webkitSetPresentationMode ourselves
@@ -183,9 +184,6 @@
       if (v) keepPlaying = v;
       log(state + ': ' + (keepPlaying ? 'video ' + (keepPlaying.paused ? 'paused' : 'playing') + ', mode ' + mode(keepPlaying) : 'no video playing'));
       if (state === 'resign' && v) enterPip(v, 'resign');
-      else if (state === 'background' && v && pipTries > 0 && pipTries < 2 && mode(v) !== 'picture-in-picture') {
-        enterPip(v, 'background');
-      }
     } catch (e) { log('state ' + state + ' failed', e); }
   };
 
