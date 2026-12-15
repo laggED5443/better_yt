@@ -237,7 +237,10 @@ final class BrowserViewController: UIViewController {
     }
     override var prefersStatusBarHidden: Bool { isFullscreen }
     override var prefersHomeIndicatorAutoHidden: Bool { isFullscreen }
-    override var preferredScreenEdgesDeferringSystemGestures: UIRectEdge { isFullscreen ? .all : [] }
+    // Only the bottom edge (keeps the seek bar clear of the home gesture). Deferring the top
+    // made a swipe from the top corners reach the page, which exited fullscreen instead of
+    // opening Notification Center / Control Center.
+    override var preferredScreenEdgesDeferringSystemGestures: UIRectEdge { isFullscreen ? .bottom : [] }
     override var preferredStatusBarStyle: UIStatusBarStyle { .default } // dark text in light mode, light in dark
 
     // MARK: - Actions

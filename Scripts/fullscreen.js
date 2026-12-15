@@ -29,6 +29,11 @@
   let noEnterUntil = 0;     // no re-entering fullscreen until then (after a swipe-down exit)
   let relatedCheck = null; // pending check after a swipe up in fullscreen
   const SWIPE_MAX_MS = 1000; // a slower drag isn't a swipe
+  // A swipe down from the top edge belongs to iOS (Notification Center / Control Center).
+  // Neither we nor YouTube may treat it as "swipe down to exit fullscreen".
+  const TOP_EDGE_PX = 40;
+  let startedAtTop = false;
+  let edgeSwipeUntil = 0;  // page exit calls are ignored until then (after a top-edge swipe)
 
   // Hide YouTube's fullscreen like/dislike/share/save bar. It sits over the seek bar and the
   // exit button and swallows their taps. Found via the like button and climbed up to the
@@ -292,6 +297,11 @@
     return !!(window.__bytAppState && window.__bytAppState() !== 'active');
   }
   function pageExit(reason) {
+    if (fsEl && Date.now() < edgeSwipeUntil) {
+      log('kept fullscreen: swipe from the top edge is for iOS (' + reason + ')');
+      fire(reqEl || fsEl);  // tell the page it's still fullscreen
+      return;
+    }
     if (fsEl && appAway()) {
       exitIgnoredWhileAway = true;
       log('kept fullscreen while app is away (' + window.__bytAppState() + '): ' + reason);
@@ -398,7 +408,9 @@
   document.addEventListener('touchstart', function (e) {
     startPlayer = null;
     startTarget = null;
+    startedAtTop = false;
     if (e.touches.length !== 1) return;
+    startedAtTop = e.touches[0].clientY < TOP_EDGE_PX;
     const target = e.target;
     startTarget = target;
     startPlayer = target && target.closest ? (target.closest(CONTAINERS) || target.closest(PLAYER)) : null;
@@ -660,6 +672,12 @@
     const dx = e.changedTouches[0].clientX - sx;
     const dy = e.changedTouches[0].clientY - sy;
     const ms = Date.now() - st;
+    if (fsEl && startedAtTop && dy > 0) {
+      // Our capture listener runs before YouTube's touchend handler, which would exit too.
+      edgeSwipeUntil = Date.now() + 1000;
+      log('swipe down from the top edge: left to iOS, staying fullscreen');
+      return;
+    }
     // In fullscreen, log every downward drag we don't act on, so a swipe down that
     // "didn't work" shows why. (Taps and small drags are left out.)
     if (fsEl && dy >= 40) {
@@ -718,6 +736,12 @@
       noEnterUntil = Date.now() + 1000;
       exit('swipe down (started on ' + describe(startTarget) + ')');
     }
+  }, { passive: true, capture: true });
+
+  // When iOS takes a top-edge swipe the page gets touchcancel instead of touchend.
+  document.addEventListener('touchcancel', function () {
+    startPlayer = null;
+    if (fsEl && startedAtTop) edgeSwipeUntil = Date.now() + 1000;
   }, { passive: true, capture: true });
 
   log('loaded');
