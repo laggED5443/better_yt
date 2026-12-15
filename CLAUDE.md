@@ -12,7 +12,7 @@ BetterYT is a personal, sideloaded iOS app that wraps m.youtube.com in a WKWebVi
 ## Layout
 - `App/BrowserViewController.swift`: WKWebView host (Safari UA for Google sign-in, navigation policy, fullscreen/orientation, theme, debug-overlay gesture, `byt` message handler).
 - `App/ScriptLoader.swift`: looks up main's latest commit SHA via the GitHub API and loads `Scripts/` from `raw.githubusercontent.com/laggED5443/better_yt/<sha>/Scripts/` (a fresh URL, so no raw CDN lag); falls back to `/main/` (cached up to 5 min), then the cached copy, then the bundled one.
-- `App/DebugOverlay.swift` (log, Reload scripts, Bundled toggle), `App/AppDelegate.swift` (includes `betteryt://` deep links), `App/ContentRules.json` (ad blocking layer 1: network blocklist).
+- `App/DebugOverlay.swift` (log, Reload scripts, Bundled toggle, Send to PC via `App/LogSender.swift` to `tools/log_receiver.py`), `App/AppDelegate.swift` (includes `betteryt://` deep links), `App/ContentRules.json` (ad blocking layer 1: network blocklist).
 - `README.md`: user-facing install steps and where to look when YouTube changes. Keep it in step with behavior changes.
 - `Scripts/`, injected at document start into the main frame, in this order:
   - `bridge.js`: console → native logging (`__bytLog`, `__bytSend`), a `byt-navigate` window event on `pushState`/`replaceState` (the other scripts listen for it plus `popstate`), and system theme sync via the `PREF` cookie plus a reload.
@@ -45,7 +45,7 @@ One handler: `window.webkit.messageHandlers.byt.postMessage({type, ...})` with t
 - Keep scripts plain ES2017-ish JS with no build step: an idempotency guard (`window.__bytXxx`), try/catch around risky code, logging through `__bytLog` with a `[name]` prefix.
 - Comments explain why, not which version changed what; that history is in git.
 - Before every script push, load Node (`. ~/.nvm/nvm.sh`) and run `node --check` on each file in `Scripts/`; a syntax error silently disables that whole script on the phone.
-- Diagnosis happens on the phone: ask the user to open the debug overlay (three-finger tap) and copy the log.
+- Diagnosis happens on the phone: ask the user to open the debug overlay (three-finger tap) and tap **Send to PC**, then read `logs/latest.log` (earlier uploads are `logs/<timestamp>.log`). That needs `tools/log_receiver.py` running in WSL; if `logs/` is missing or stale, ask the user to start it, or fall back to Copy.
 
 ## Out of scope for v1 (possible later work)
 Automatic default quality and captions, SponsorBlock, hiding Shorts, downloads, a share extension.

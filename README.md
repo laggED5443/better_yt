@@ -27,6 +27,7 @@ Scripts/                JavaScript injected into YouTube. Hot-reloaded from GitH
   version.txt           bump this whenever you change a script
 project.yml             XcodeGen spec (the .xcodeproj is generated in CI)
 tools/make_icon.py      draws the app icon (run in CI)
+tools/log_receiver.py   receives logs from the overlay's Send to PC button (run in WSL)
 .github/workflows/      the CI build; script-only and .md changes don't trigger it
 ```
 
@@ -52,6 +53,18 @@ Each install:
 - **Reload scripts**: fetches the scripts from GitHub again and reloads the page
 - **Bundled**: a toggle that ignores GitHub and uses the copy built into the app (use it if a pushed script breaks things)
 - **Copy**: copies the log so you can paste it somewhere
+- **Send to PC** (top left): uploads the log over Wi-Fi to `tools/log_receiver.py`, which saves it to `logs/latest.log`. Long-press it to change the PC's address.
+
+### Setting up Send to PC
+
+1. Once, in an **administrator** PowerShell on Windows, let the phone reach port 8765 (WSL uses mirrored networking, so both the Hyper-V firewall and the Windows firewall apply):
+   ```powershell
+   New-NetFirewallHyperVRule -Name BetterYTLogs -DisplayName "BetterYT log receiver" -Direction Inbound -VMCreatorId '{40E0AC32-46A5-438A-A0B2-2B479E8F2E90}' -Protocol TCP -LocalPorts 8765
+   New-NetFirewallRule -DisplayName "BetterYT log receiver" -Direction Inbound -Protocol TCP -LocalPort 8765 -Action Allow
+   ```
+2. In WSL, run `python3 tools/log_receiver.py` and leave it running. It prints the address to enter on the phone.
+3. To check the phone can reach it, open `http://<that address>:8765/` in Safari. It should say the receiver is running.
+4. In the overlay, tap **Send to PC** and enter the address. The first time, iOS asks for local network access: allow it and tap Send again. If the PC's IP changes later, long-press the button to update it.
 
 ## Fixing the ad blocker when YouTube changes
 

@@ -6,3 +6,6 @@ Payload/
 App/Assets.xcassets/AppIcon.appiconset/icon.png
 
 .DS_Store
+
+# debug logs sent from the phone (tools/log_receiver.py)
+logs/

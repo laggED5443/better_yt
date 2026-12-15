@@ -33,6 +33,7 @@ final class DebugOverlayViewController: UIViewController {
     var onReload: (() -> Void)?
     private let textView = UITextView()
     private let bundledSwitch = UISwitch()
+    private var sendItem: UIBarButtonItem?
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -54,6 +55,18 @@ final class DebugOverlayViewController: UIViewController {
         navigationItem.rightBarButtonItem = UIBarButtonItem(systemItem: .close, primaryAction: UIAction { [weak self] _ in
             self?.dismiss(animated: true)
         })
+
+        // Tap sends the log to the PC; long-press offers changing the PC's address.
+        let send = UIBarButtonItem(
+            title: "Send to PC",
+            image: nil,
+            primaryAction: UIAction { [weak self] _ in self?.sendLog() },
+            menu: UIMenu(children: [
+                UIAction(title: "Change PC address…") { [weak self] _ in self?.askForHost(thenSend: false) },
+            ])
+        )
+        sendItem = send
+        navigationItem.leftBarButtonItem = send
 
         bundledSwitch.isOn = ScriptLoader.useBundled
         bundledSwitch.addAction(UIAction { [weak self] _ in
@@ -91,6 +104,62 @@ final class DebugOverlayViewController: UIViewController {
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
         DebugLog.shared.onChange = nil
+    }
+
+    private func sendLog() {
+        guard let host = LogSender.host, !host.isEmpty else {
+            askForHost(thenSend: true)
+            return
+        }
+        let text = DebugLog.shared.lines.joined(separator: "\n")
+        sendItem?.title = "Sending…"
+        sendItem?.isEnabled = false
+        LogSender.send(text, to: host) { [weak self] error in
+            guard let self = self else { return }
+            self.sendItem?.isEnabled = true
+            if let error = error {
+                self.sendItem?.title = "Send to PC"
+                DebugLog.shared.add("[send] failed to \(host): \(error)")
+                let alert = UIAlertController(
+                    title: "Couldn't send log",
+                    message: "\(error)\n\nIs tools/log_receiver.py running on the PC, and is \(host) its address?",
+                    preferredStyle: .alert
+                )
+                alert.addAction(UIAlertAction(title: "Change address", style: .default) { [weak self] _ in
+                    self?.askForHost(thenSend: true)
+                })
+                alert.addAction(UIAlertAction(title: "OK", style: .cancel))
+                self.present(alert, animated: true)
+            } else {
+                self.sendItem?.title = "Sent ✓"
+                DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
+                    self?.sendItem?.title = "Send to PC"
+                }
+            }
+        }
+    }
+
+    private func askForHost(thenSend: Bool) {
+        let alert = UIAlertController(
+            title: "PC address",
+            message: "The address log_receiver.py prints, e.g. 192.168.1.82 (port \(LogSender.defaultPort) unless you add one).",
+            preferredStyle: .alert
+        )
+        alert.addTextField { field in
+            field.text = LogSender.host
+            field.placeholder = "192.168.1.82"
+            field.keyboardType = .numbersAndPunctuation
+            field.autocorrectionType = .no
+            field.autocapitalizationType = .none
+        }
+        alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
+        alert.addAction(UIAlertAction(title: thenSend ? "Send" : "Save", style: .default) { [weak self, weak alert] _ in
+            let text = alert?.textFields?.first?.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            guard !text.isEmpty else { return }
+            LogSender.host = text
+            if thenSend { self?.sendLog() }
+        })
+        present(alert, animated: true)
     }
 
     private func render() {
