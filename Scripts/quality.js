@@ -1,15 +1,16 @@
 // quality.js: picks the video quality when a video starts (watch page or fullscreen):
-// 1440p, 1080p or 720p, from the connection type and the measured download speed.
+// 1440p, 1080p or 720p, from the connection type and its download speed.
 //
 // Connection type: WKWebView has no navigator.connection, so the app reports it from
 // NWPathMonitor through window.__bytNet({type, expensive, constrained}) (also preset as
 // window.__BYT_NET). type is wifi / cellular / wired / other / none; expensive is true on
 // cellular and on a Personal Hotspot; constrained means Low Data Mode.
 //
-// Speed: measured from YouTube's own video downloads (Resource Timing on googlevideo
-// requests), kept per connection type in localStorage. Before there is a measurement,
-// YouTube's own bandwidth estimate (localStorage yt-player-bandwidth) is used, then a
-// per-type default.
+// Speed: YouTube's player keeps its own bandwidth estimate (localStorage yt-player-bandwidth),
+// but one for all connections. We file each new value under the connection it was measured on
+// (localStorage bytSpeed), so a Wi-Fi speed is never used on cellular. (Measuring it ourselves
+// from Resource Timing doesn't work: WebKit hides googlevideo's response sizes.) With no
+// speed for the current connection yet, a per-type default is used.
 //
 // Shorts are left alone: switching quality on every swipe would add a rebuffer to each one.
 (function () {
@@ -29,87 +30,88 @@
   const METERED_MAX = 'hd1080';      // cellular / hotspot: never above this (data use)
   const LOW_DATA = 'hd720';          // Low Data Mode
   const NO_SPEED = { wifi: 'hd1080', wired: 'hd1080', cellular: 'hd720', other: 'hd720' };
-  const SPEED_MAX_AGE = 2 * 60 * 60 * 1000;   // older measurements are ignored
+  const SPEED_MAX_AGE = 2 * 60 * 60 * 1000;   // older speeds are ignored
   const STORE_KEY = 'bytSpeed';
+  const SINCE_KEY = 'bytNetSince';
   // Highest first. 'auto' is not a level.
   const ORDER = ['highres', 'hd2880', 'hd2160', 'hd1440', 'hd1080', 'hd720', 'large', 'medium', 'small', 'tiny'];
   const LABEL = { hd2160: '2160p', hd1440: '1440p', hd1080: '1080p', hd720: '720p', large: '480p', medium: '360p', small: '240p', tiny: '144p' };
   function label(q) { return LABEL[q] || q; }
 
+  function loadJSON(key) {
+    try { return JSON.parse(localStorage.getItem(key) || 'null'); } catch (e) { return null; }
+  }
+  function saveJSON(key, v) {
+    try { localStorage.setItem(key, JSON.stringify(v)); } catch (e) { /* ignore */ }
+  }
+  const store = loadJSON(STORE_KEY) || {};   // { wifi: { mbps, at }, cellular: {...} }
+  // Which connection we're on and since when, kept across launches: YouTube's estimate
+  // counts for this connection only if it was written after we got on it.
+  let since = loadJSON(SINCE_KEY) || { type: '', at: 0 };
+  let lastRaw = null, harvested = 0;   // see harvest()
+
   // ---- Connection type, from the app
-  let net = window.__BYT_NET || null;
-  window.__bytNet = function (info) {
-    const before = net ? net.type : '?';
-    net = info || null;
-    log('network: ' + describeNet() + (before !== (net && net.type) ? ' (was ' + before + ')' : ''));
-  };
+  let net = null;
   function netType() { return (net && net.type) || 'unknown'; }
   function describeNet() {
     if (!net) return 'unknown (app did not report it)';
     return net.type + (net.expensive ? ', metered' : '') + (net.constrained ? ', Low Data Mode' : '');
   }
+  function setNet(info) {
+    harvest();   // anything YouTube measured belongs to the connection we're leaving
+    const before = net ? net.type : '?';
+    net = info || null;
+    const t = netType();
+    if (t !== since.type) {
+      since = { type: t, at: Date.now() };
+      saveJSON(SINCE_KEY, since);
+    }
+    return before;
+  }
+  window.__bytNet = function (info) {
+    const before = setNet(info);
+    log('network: ' + describeNet() + (before !== netType() ? ' (was ' + before + ')' : ''));
+  };
+  setNet(window.__BYT_NET);
 
   // ---- Speed
-  function loadStore() {
-    try { return JSON.parse(localStorage.getItem(STORE_KEY) || '{}') || {}; } catch (e) { return {}; }
-  }
-  const store = loadStore();   // { wifi: { mbps, at, n }, cellular: {...} }
-
-  // Each sample is bytes over the whole request (latency included), so it errs low.
-  // Small responses are mostly latency, so only big ones count.
-  const MIN_BYTES = 256 * 1024;
-  let sampleCount = 0, sizesHidden = 0;
-  function addSample(mbps) {
-    const t = netType();
-    if (t === 'unknown' || t === 'none') return;
-    const prev = store[t];
-    const fresh = prev && Date.now() - prev.at < SPEED_MAX_AGE;
-    // Moving average, weighted toward recent samples.
-    const m = fresh ? prev.mbps * 0.7 + mbps * 0.3 : mbps;
-    store[t] = { mbps: Math.round(m * 10) / 10, at: Date.now(), n: fresh ? (prev.n || 0) + 1 : 1 };
-    sampleCount++;
-    if (sampleCount <= 3 || sampleCount % 20 === 0) {
-      log('speed sample ' + mbps.toFixed(1) + ' Mbps on ' + t + ' -> estimate ' + store[t].mbps + ' Mbps');
-    }
-    try { localStorage.setItem(STORE_KEY, JSON.stringify(store)); } catch (e) { /* ignore */ }
-  }
-  function onEntry(e) {
-    if (!/googlevideo\.com\/videoplayback/.test(e.name)) return;
-    const bytes = e.encodedBodySize || e.transferSize || 0;
-    if (!bytes) {
-      // Cross-origin sizes are hidden unless the server allows it.
-      if (++sizesHidden === 5) log('googlevideo response sizes are hidden; using YouTube\'s estimate instead');
-      return;
-    }
-    if (bytes < MIN_BYTES) return;
-    const ms = e.responseEnd - (e.requestStart || e.startTime);
-    if (!(ms > 20)) return;
-    addSample(bytes * 8 / 1000 / ms);   // bits per ms / 1000 = Mbps
-  }
-  try {
-    new PerformanceObserver(function (list) {
-      try { list.getEntries().forEach(onEntry); } catch (e) { /* ignore */ }
-    }).observe({ type: 'resource', buffered: true });
-  } catch (e) { log('PerformanceObserver unavailable', e); }
-
-  // YouTube keeps its own estimate: {"data":"{\"byterate\":...}","creation":ms,...}
-  function youtubeEstimate() {
+  // YouTube's estimate: {"data":"{\"byterate\":...}","creation":ms,...} (byterate in bytes/s).
+  function readYouTube() {
     try {
-      const outer = JSON.parse(localStorage.getItem('yt-player-bandwidth') || 'null');
-      if (!outer || !outer.data) return null;
-      if (outer.creation && Date.now() - outer.creation > SPEED_MAX_AGE) return null;
+      const raw = localStorage.getItem('yt-player-bandwidth');
+      if (!raw) return null;
+      const outer = JSON.parse(raw);
       const inner = typeof outer.data === 'string' ? JSON.parse(outer.data) : outer.data;
       const rate = inner && inner.byterate;
-      return rate > 0 ? Math.round(rate * 8 / 1e5) / 10 : null;
+      if (!(rate > 0)) return null;
+      return { raw: raw, mbps: Math.round(rate * 8 / 1e5) / 10, at: outer.creation || 0 };
     } catch (e) { return null; }
   }
+  // File YouTube's estimate under the current connection if it's new: changed while this
+  // page watched, or written after we got on this connection.
+  function harvest() {
+    const t = netType();
+    const yt = readYouTube();
+    if (!yt) return;
+    const changed = lastRaw !== null && yt.raw !== lastRaw;
+    lastRaw = yt.raw;
+    if (t === 'unknown' || t === 'none') return;
+    if (!changed && !(yt.at && yt.at > since.at)) return;
+    const prev = store[t];
+    if (prev && prev.mbps === yt.mbps && prev.at >= (yt.at || 0)) return;
+    store[t] = { mbps: yt.mbps, at: changed ? Date.now() : yt.at };
+    saveJSON(STORE_KEY, store);
+    if (++harvested <= 5 || harvested % 20 === 0) log('speed on ' + t + ': ' + yt.mbps + ' Mbps (YouTube estimate)');
+  }
+  setInterval(harvest, 5000);
 
   // ---- Choice
   function speedNow() {
+    harvest();
     const s = store[netType()];
-    if (s && Date.now() - s.at < SPEED_MAX_AGE && s.n >= 2) return { mbps: s.mbps, from: 'measured' };
-    const yt = youtubeEstimate();
-    if (yt) return { mbps: yt, from: 'YouTube estimate' };
+    if (s && Date.now() - s.at < SPEED_MAX_AGE) {
+      return { mbps: s.mbps, from: Math.round((Date.now() - s.at) / 60000) + ' min old' };
+    }
     return null;
   }
   function wanted() {
@@ -122,7 +124,7 @@
       why = speed.mbps + ' Mbps (' + speed.from + ')';
     } else {
       q = NO_SPEED[t] || 'hd720';
-      why = 'no speed yet';
+      why = 'no speed for ' + t + ' yet';
     }
     if ((net && net.expensive) || t === 'cellular') {
       if (ORDER.indexOf(q) < ORDER.indexOf(METERED_MAX)) { q = METERED_MAX; why += ', capped on metered'; }
@@ -168,12 +170,32 @@
     log(vid + ': ' + label(q) + ' (wanted ' + label(w.q) + ': ' + w.why + '; offered ' + levels.map(label).join(',') + ')');
     guard.player = player; guard.video = player.querySelector('video'); guard.q = q;
     guard.at = performance.now(); guard.stalls = 0;
+    check = { player: player, vid: vid, q: q, retried: false };
+  }
+
+  // Did the player take it? Checked once the video really plays (a video that had ads is
+  // held ~5 s first, and until then the player reports 'unknown'); set again once if not.
+  let check = null;
+  function onPlaying(player) {
+    const c = check;
+    if (!c || c.player !== player || player.classList.contains('ad-showing')) return;
+    check = null;
+    guard.at = performance.now();   // the stall guard's minute starts with playback
     setTimeout(function () {
       try {
-        const now = player.getPlaybackQuality && player.getPlaybackQuality();
-        if (now && now !== q && videoId(player) === vid) log(vid + ': player is on ' + label(now) + ', not ' + label(q));
+        if (videoId(player) !== c.vid) return;
+        const now = player.getPlaybackQuality ? player.getPlaybackQuality() : '';
+        if (now === c.q) { log(c.vid + ': playing at ' + label(now)); return; }
+        if (now && now !== 'unknown' && guard.q !== c.q) return;   // stepped down or user changed it
+        log(c.vid + ': player is on ' + label(now || '?') + ', not ' + label(c.q) + (c.retried ? '' : ', setting it again'));
+        if (!c.retried) {
+          setQuality(player, c.q);
+          c.retried = true;
+          check = c;
+          onPlaying(player);
+        }
       } catch (e) { /* ignore */ }
-    }, 4000);
+    }, 3000);
   }
   function setQuality(player, q) {
     try { if (player.setPlaybackQualityRange) player.setPlaybackQualityRange(q, q); } catch (e) { log('setPlaybackQualityRange failed', e); }
@@ -185,6 +207,7 @@
     if (!(v instanceof HTMLVideoElement)) return;
     const player = v.closest('.html5-video-player');
     try { tryApply(player); } catch (err) { log('apply failed', err); }
+    if (e.type === 'playing' && player) onPlaying(player);
   }
   ['loadedmetadata', 'canplay', 'playing'].forEach(function (type) {
     document.addEventListener(type, onVideoEvent, true);

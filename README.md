@@ -95,8 +95,8 @@ Where to look in `background.js`:
 - **The video stops when you leave the app or lock the phone**: the overlay logs `app state: resign / background / lock / active` from the app and `[background] ...` lines from the script. `paused N ms after ..., resuming` followed by `resume attempt ... refused` means iOS paused it and won't let the page restart it. `no video playing` means no playing video was found when the app left the screen.
 
 Where to look in `quality.js` (thresholds and caps are constants at the top):
-- **The quality isn't set**: each video logs `[quality] <id>: 1080p (wanted 1080p: wifi, 24 Mbps (measured); offered ...)`. No such line means the player's API (`getAvailableQualityLevels`, `setPlaybackQualityRange`) changed. `player is on 720p, not 1080p` means YouTube ignored the request.
-- **It picks too low or too high**: the `speed sample` lines show the measured speed. `response sizes are hidden` means only YouTube's own estimate is available. `network: unknown` means the app didn't report the connection (an older build).
+- **The quality isn't set**: each video logs `[quality] <id>: 1080p (wanted 1080p: wifi, 24 Mbps (3 min old); offered ...)`, then `playing at 1080p` once it plays. No such line means the player's API (`getAvailableQualityLevels`, `setPlaybackQualityRange`) changed. `player is on 720p, not 1080p` means YouTube ignored the request.
+- **It picks too low or too high**: the speed is YouTube's own estimate, filed per connection; `speed on wifi: N Mbps` lines show each new value. `no speed for cellular yet` means YouTube hasn't measured that connection since we got on it (the default is then used). `network: unknown` means the app didn't report the connection (an older build).
 
 ## Opening YouTube links from other apps
 
