@@ -185,9 +185,11 @@
       try {
         if (videoId(player) !== c.vid) return;
         const now = player.getPlaybackQuality ? player.getPlaybackQuality() : '';
-        if (now === c.q) { log(c.vid + ': playing at ' + label(now)); return; }
+        if (now === c.q) { log(c.vid + ': playing at ' + label(now) + ' (' + describe(player) + ')'); logStats(player, c.vid); return; }
         if (now && now !== 'unknown' && guard.q !== c.q) return;   // stepped down or user changed it
-        log(c.vid + ': player is on ' + label(now || '?') + ', not ' + label(c.q) + (c.retried ? '' : ', setting it again'));
+        log(c.vid + ': player is on ' + label(now || '?') + ', not ' + label(c.q) + ' (' + describe(player) + ')' +
+          (c.retried ? '' : ', setting it again'));
+        if (c.retried) logStats(player, c.vid);
         if (!c.retried) {
           setQuality(player, c.q);
           c.retried = true;
@@ -197,10 +199,84 @@
       } catch (e) { /* ignore */ }
     }, 3000);
   }
+  let ourCall = false;
   function setQuality(player, q) {
+    watchPlayer(player);
+    ourCall = true;
     try { if (player.setPlaybackQualityRange) player.setPlaybackQualityRange(q, q); } catch (e) { log('setPlaybackQualityRange failed', e); }
     try { if (player.setPlaybackQuality) player.setPlaybackQuality(q); } catch (e) { log('setPlaybackQuality failed', e); }
+    ourCall = false;
   }
+
+  // ---- Diagnostics. The player can report the chosen quality (the menu's checkmark) while
+  // playing a lower one (the menu's summary line), so log what the <video> really decodes,
+  // against the player's size on screen and fullscreen, plus quality calls that aren't ours
+  // (the quality menu, if it goes through the public API).
+  function describe(player) {
+    const v = player.querySelector('video');
+    const r = player.getBoundingClientRect();
+    const dpr = window.devicePixelRatio || 1;
+    let q = '?';
+    try { q = label(player.getPlaybackQuality()); } catch (e) { /* ignore */ }
+    return 'player says ' + q + ', decoding ' + (v ? v.videoWidth + 'x' + v.videoHeight : '?') +
+      ', box ' + Math.round(r.width * dpr) + 'x' + Math.round(r.height * dpr) + ' px, ' +
+      (document.documentElement.classList.contains('byt-fs-active') ? 'fullscreen' : 'inline');
+  }
+  const wrapped = new WeakSet();
+  function watchPlayer(player) {
+    if (wrapped.has(player)) return;
+    wrapped.add(player);
+    ['setPlaybackQualityRange', 'setPlaybackQuality'].forEach(function (name) {
+      const orig = player[name];
+      if (typeof orig !== 'function') return;
+      player[name] = function () {
+        if (!ourCall) {
+          try { log('YouTube called ' + name + '(' + Array.prototype.slice.call(arguments, 0, 2).join(', ') + ')'); } catch (e) { /* ignore */ }
+        }
+        return orig.apply(this, arguments);
+      };
+    });
+  }
+  const statsLogged = new Set();
+  function logStats(player, vid) {
+    if (statsLogged.has(vid)) return;
+    statsLogged.add(vid);
+    try {
+      const st = player.getStatsForNerds && player.getStatsForNerds();
+      if (!st || typeof st !== 'object') { log(vid + ': no stats for nerds'); return; }
+      const keys = Object.keys(st);
+      const parts = keys.filter(function (k) { return /res|fmt|codec|bandwidth|quality|viewport|optimal/i.test(k); })
+        .map(function (k) {
+          let val = st[k];
+          if (val && typeof val === 'object') { try { val = JSON.stringify(val); } catch (e) { val = '[object]'; } }
+          return k + '=' + String(val).slice(0, 80);
+        });
+      log(vid + ': stats ' + (parts.join('; ') || '(no matching keys of ' + keys.slice(0, 25).join(',') + ')'));
+    } catch (e) { log(vid + ': stats failed', e); }
+  }
+  // The decoded size changes when the player switches formats.
+  let lastDims = '';
+  document.addEventListener('resize', function (e) {
+    const v = e.target;
+    const p = guard.player;
+    if (!(v instanceof HTMLVideoElement) || !p || v.closest('.html5-video-player') !== p || !v.videoWidth) return;
+    const dims = v.videoWidth + 'x' + v.videoHeight;
+    if (dims === lastDims) return;
+    lastDims = dims;
+    log(videoId(p) + ': format switch (' + describe(p) + ')');
+  }, true);
+  // Entering or leaving fullscreen: did the quality follow the bigger player?
+  let lastFs = false;
+  setInterval(function () {
+    const fs = document.documentElement.classList.contains('byt-fs-active');
+    if (fs === lastFs) return;
+    lastFs = fs;
+    const p = guard.player;
+    if (!p || !eligible()) return;
+    setTimeout(function () {
+      try { log(videoId(p) + ': ' + (fs ? 'entered' : 'left') + ' fullscreen 5 s ago (' + describe(p) + ')'); } catch (e) { /* ignore */ }
+    }, 5000);
+  }, 500);
 
   function onVideoEvent(e) {
     const v = e.target;
