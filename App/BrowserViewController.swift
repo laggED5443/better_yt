@@ -1,5 +1,6 @@
 import UIKit
 import WebKit
+import Network
 
 /// Hosts m.youtube.com in a WKWebView, injects the scripts from Scripts/, and
 /// owns everything native: orientation, status bar, gestures, navigation policy.
@@ -26,6 +27,9 @@ final class BrowserViewController: UIViewController {
     private var landscapeFullscreen = false
     private var normalConstraints: [NSLayoutConstraint] = []
     private var fullscreenConstraints: [NSLayoutConstraint] = []
+
+    private let pathMonitor = NWPathMonitor()
+    private var netInfo = "null" // JS object literal for quality.js, from describeNetwork
 
     init(initialURL: URL?) {
         pendingURL = initialURL
@@ -92,6 +96,7 @@ final class BrowserViewController: UIViewController {
         webView.addGestureRecognizer(debugTap)
 
         observeScreenLock()
+        startNetworkMonitor()
         Task { await start() }
     }
 
@@ -136,7 +141,9 @@ final class BrowserViewController: UIViewController {
         let label = "\(scripts.version) (\(scripts.source))"
         let header = "window.__BYT_VERSION = \(jsLiteral(label));\n"
             + "window.__BYT_SAFE_BOTTOM = \(safeBottom);\n"
-        for source in [header + scripts.bridge, scripts.adblock, scripts.fullscreen, scripts.background] {
+            + "window.__BYT_NET = \(netInfo);\n"
+        let sources = [header + scripts.bridge, scripts.adblock, scripts.fullscreen, scripts.background, scripts.quality]
+        for source in sources where !source.isEmpty {
             ucc.addUserScript(WKUserScript(source: source, injectionTime: .atDocumentStart,
                                            forMainFrameOnly: true, in: .page))
         }
@@ -169,6 +176,28 @@ final class BrowserViewController: UIViewController {
     private func jsLiteral(_ s: String) -> String {
         guard let data = try? JSONEncoder().encode(s), let str = String(data: data, encoding: .utf8) else { return "\"\"" }
         return str
+    }
+
+    // MARK: - Network (quality.js picks the video quality from it)
+
+    private func startNetworkMonitor() {
+        pathMonitor.pathUpdateHandler = { [weak self] path in
+            let info = describeNetwork(path)
+            DispatchQueue.main.async { self?.networkChanged(info) }
+        }
+        pathMonitor.start(queue: DispatchQueue(label: "byt.network"))
+    }
+
+    private func networkChanged(_ info: String) {
+        guard info != netInfo else { return }
+        netInfo = info
+        DebugLog.shared.add("network: \(info)")
+        pushNetwork()
+    }
+
+    private func pushNetwork() {
+        guard ready, webView != nil else { return }
+        webView.evaluateJavaScript("window.__bytNet && window.__bytNet(\(netInfo))", completionHandler: nil)
     }
 
     // MARK: - Background playback
@@ -333,6 +362,8 @@ extension BrowserViewController: WKNavigationDelegate, WKUIDelegate {
         }
         // The scripts may have been installed before the view was in a window (inset 0 then).
         pushSafeBottom()
+        // ...and before the first network report arrived.
+        pushNetwork()
     }
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
@@ -363,6 +394,19 @@ extension BrowserViewController: WKNavigationDelegate, WKUIDelegate {
 extension BrowserViewController: UIGestureRecognizerDelegate {
     func gestureRecognizer(_ g: UIGestureRecognizer,
                            shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool { true }
+}
+
+/// The current network as a JS object literal: type is wifi, cellular, wired, other or none;
+/// expensive is true on cellular and on a Personal Hotspot; constrained is Low Data Mode.
+/// A free function, so the monitor's background queue can call it.
+private func describeNetwork(_ path: NWPath) -> String {
+    let type: String
+    if path.status != .satisfied { type = "none" }
+    else if path.usesInterfaceType(.wifi) { type = "wifi" }
+    else if path.usesInterfaceType(.cellular) { type = "cellular" }
+    else if path.usesInterfaceType(.wiredEthernet) { type = "wired" }
+    else { type = "other" }
+    return "{type: \"\(type)\", expensive: \(path.isExpensive), constrained: \(path.isConstrained)}"
 }
 
 /// Avoids the retain cycle WKUserContentController creates with its handlers.

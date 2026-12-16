@@ -7,6 +7,7 @@ A personal iOS app that plays YouTube (m.youtube.com) without ads.
 - **Forced landscape** in fullscreen, even with rotation lock on. Vertical videos stay in portrait.
 - Swipe up on the player to go fullscreen, swipe down to exit. In fullscreen, a swipe from the top edge opens Notification Center or Control Center (it doesn't exit).
 - **Keeps playing when you leave the app**: the sound carries on on the Home Screen and when the phone is locked. For Picture in Picture, tap the PiP button next to the player's settings gear, then leave the app. Leaving the app doesn't start PiP by itself. Video sound also plays with the silent switch on.
+- **Picks the video quality** when a video starts: 1440p, 1080p or 720p from the connection and its measured speed. Cellular and Personal Hotspot stop at 1080p, Low Data Mode gets 720p. Two rebuffers in the first minute step it down one level. Change it in the player's settings as usual; Shorts are left alone.
 - The page runs to the bottom of the screen. YouTube's tab bar floats above the home indicator as a rounded, see-through bar that marks the current page and slides away while you scroll down.
 - Home and Subscriptions scroll as one continuous page: the next batch of videos is fetched ahead of time and added before you reach the bottom.
 
@@ -23,7 +24,8 @@ Scripts/                JavaScript injected into YouTube. Hot-reloaded from GitH
   bridge.js             sends console output to the debug overlay; keeps the theme in sync with iOS
   adblock.js            ad blocking layers 2 + 3
   fullscreen.js         fake fullscreen that keeps YouTube's controls, swipe gestures, Shorts and feed fixes
-  background.js         background playback: Picture in Picture on leaving the app, audio when locked
+  background.js         background playback: audio when away or locked, and the PiP button
+  quality.js            picks the video quality from the connection type and speed
   version.txt           bump this whenever you change a script
 project.yml             XcodeGen spec (the .xcodeproj is generated in CI)
 tools/make_icon.py      draws the app icon (run in CI)
@@ -91,6 +93,10 @@ Where to look in `fullscreen.js`:
 Where to look in `background.js`:
 - **The PiP button is missing**: the overlay logs `PiP button: no settings button to sit next to`, meaning YouTube renamed `.player-settings-icon`. Update `ensurePipButton`.
 - **The video stops when you leave the app or lock the phone**: the overlay logs `app state: resign / background / lock / active` from the app and `[background] ...` lines from the script. `paused N ms after ..., resuming` followed by `resume attempt ... refused` means iOS paused it and won't let the page restart it. `no video playing` means no playing video was found when the app left the screen.
+
+Where to look in `quality.js` (thresholds and caps are constants at the top):
+- **The quality isn't set**: each video logs `[quality] <id>: 1080p (wanted 1080p: wifi, 24 Mbps (measured); offered ...)`. No such line means the player's API (`getAvailableQualityLevels`, `setPlaybackQualityRange`) changed. `player is on 720p, not 1080p` means YouTube ignored the request.
+- **It picks too low or too high**: the `speed sample` lines show the measured speed. `response sizes are hidden` means only YouTube's own estimate is available. `network: unknown` means the app didn't report the connection (an older build).
 
 ## Opening YouTube links from other apps
 

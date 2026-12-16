@@ -19,10 +19,11 @@ BetterYT is a personal, sideloaded iOS app that wraps m.youtube.com in a WKWebVi
   - `adblock.js`: layer 2 prunes ad data from YouTube's JSON; layer 3 mutes and fast-forwards ads that still play. Also fakes success for ad/tracking requests, shows the wait badge, and runs the watchdog.
   - `background.js`: background playback. Hides page visibility changes from YouTube (our scripts use `__bytHidden()` and the `byt-visibility` window event), adds a PiP button next to the player's settings gear (`.player-settings-icon`, `/watch` only; a PiP started there stays open inside the app but returns to the player once the app comes back from the background), resumes a video paused within 4 s of leaving the foreground. Leaving the app doesn't start PiP by itself (see Pitfalls).
   - `fullscreen.js`: CSS fake fullscreen that keeps YouTube's controls, swipe gestures, Shorts first-frame cover, Home and Subscriptions feed cache and scroll restore.
+  - `quality.js`: on a `/watch` or fullscreen video start, picks 1440p/1080p/720p via `setPlaybackQualityRange` from the connection (native `window.__bytNet({type, expensive, constrained})` from `NWPathMonitor`, preset as `__BYT_NET`) and the download speed (Resource Timing on googlevideo, per connection type in localStorage `bytSpeed`, else YouTube's `yt-player-bandwidth`). Steps down after two rebuffers. Skips Shorts.
   - `version.txt`: shown in the debug overlay.
 
 ## Native ↔ JS messages
-One handler: `window.webkit.messageHandlers.byt.postMessage({type, ...})` with types `log` {level, msg}, `fullscreen` {fs, landscape}, `orientation` {lock}. Native calls `window.__bytExitFullscreen()` to leave fullscreen, and `window.__bytApp(state)` with `resign`, `background`, `lock` (SpringBoard's `lockcomplete` Darwin notification) or `active` from the scene lifecycle. `evaluateJavaScript` runs as a user gesture, which is what allows `webkitSetPresentationMode('picture-in-picture')`.
+One handler: `window.webkit.messageHandlers.byt.postMessage({type, ...})` with types `log` {level, msg}, `fullscreen` {fs, landscape}, `orientation` {lock}. Native calls `window.__bytExitFullscreen()` to leave fullscreen, and `window.__bytApp(state)` with `resign`, `background`, `lock` (SpringBoard's `lockcomplete` Darwin notification) or `active` from the scene lifecycle. `window.__bytNet({type, expensive, constrained})` reports the network on every change (`quality.js`). `evaluateJavaScript` runs as a user gesture, which is what allows `webkitSetPresentationMode('picture-in-picture')`.
 
 ## Pitfalls already found (details in the code comments)
 - A live theme switch isn't possible; it takes a reload.
@@ -50,4 +51,4 @@ One handler: `window.webkit.messageHandlers.byt.postMessage({type, ...})` with t
 - Diagnosis happens on the phone: ask the user to open the debug overlay (three-finger tap) and tap **Send to PC**, then read `logs/latest.log` (earlier uploads are `logs/<timestamp>.log`). That needs `tools/log_receiver.py` running in WSL; if `logs/` is missing or stale, ask the user to start it, or fall back to Copy.
 
 ## Out of scope for v1 (possible later work)
-Automatic default quality and captions, SponsorBlock, hiding Shorts, downloads, a share extension.
+Automatic captions, SponsorBlock, hiding Shorts, downloads, a share extension.
