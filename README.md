@@ -7,7 +7,7 @@ A personal iOS app that plays YouTube (m.youtube.com) without ads.
 - **Forced landscape** in fullscreen, even with rotation lock on. Vertical videos stay in portrait.
 - Swipe up on the player to go fullscreen, swipe down to exit. In fullscreen, a swipe from the top edge opens Notification Center or Control Center (it doesn't exit).
 - **Keeps playing when you leave the app**: the sound carries on on the Home Screen and when the phone is locked. For Picture in Picture, tap the PiP button next to the player's settings gear, then leave the app. Leaving the app doesn't start PiP by itself. Video sound also plays with the silent switch on.
-- **Picks the video quality** when a video starts: 1440p, 1080p or 720p from the connection and its measured speed. Cellular and Personal Hotspot stop at 1080p, Low Data Mode gets 720p. Two rebuffers in the first minute step it down one level. Change it in the player's settings as usual; Shorts are left alone.
+- **Picks the video quality** when a video starts: 1440p, 1080p or 720p from the connection and its measured speed. Cellular and Personal Hotspot stop at 1080p, Low Data Mode gets 720p. If it buffers twice (1 s or longer) in the first minute, it steps down one level, but not below 720p. Change it in the player's settings as usual; Shorts are left alone.
 - The page runs to the bottom of the screen. YouTube's tab bar floats above the home indicator as a rounded, see-through bar that marks the current page and slides away while you scroll down.
 - Home and Subscriptions scroll as one continuous page: the next batch of videos is fetched ahead of time and added before you reach the bottom.
 

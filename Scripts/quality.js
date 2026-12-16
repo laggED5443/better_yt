@@ -170,11 +170,16 @@
     log(vid + ': ' + label(q) + ' (wanted ' + label(w.q) + ': ' + w.why + '; offered ' + levels.map(label).join(',') + ')');
     guard.player = player; guard.video = player.querySelector('video'); guard.q = q;
     guard.at = performance.now(); guard.stalls = 0;
-    check = { player: player, vid: vid, q: q, retried: false };
+    check = { player: player, vid: vid, q: q, step: '' };
   }
 
-  // Did the player take it? Checked once the video really plays (a video that had ads is
-  // held ~5 s first, and until then the player reports 'unknown'); set again once if not.
+  // Did the player take it? Checked 3 s after the video really plays (a video that had ads
+  // is held ~5 s first; until then the player reports 'unknown').
+  // - 'unknown': set it again.
+  // - a lower level: the player was already playing when we asked (a video that starts at
+  //   once, e.g. carried on from Home's preview). It then records our choice (the quality
+  //   menu shows it ticked) but keeps playing the old level, so seek in place, which makes
+  //   it fetch again at the chosen level. Checked once more after that.
   let check = null;
   function onPlaying(player) {
     const c = check;
@@ -185,18 +190,27 @@
       try {
         if (videoId(player) !== c.vid) return;
         const now = player.getPlaybackQuality ? player.getPlaybackQuality() : '';
-        if (now === c.q) { log(c.vid + ': playing at ' + label(now) + ' (' + describe(player) + ')'); logStats(player, c.vid); return; }
-        if (now && now !== 'unknown' && guard.q !== c.q) return;   // stepped down or user changed it
-        log(c.vid + ': player is on ' + label(now || '?') + ', not ' + label(c.q) + ' (' + describe(player) + ')' +
-          (c.retried ? '' : ', setting it again'));
-        if (c.retried) logStats(player, c.vid);
-        if (!c.retried) {
-          setQuality(player, c.q);
-          c.retried = true;
-          check = c;
-          onPlaying(player);
+        if (now === c.q) {
+          log(c.vid + ': playing at ' + label(now) + (c.step ? ' after ' + c.step : '') + ' (' + describe(player) + ')');
+          return;
         }
-      } catch (e) { /* ignore */ }
+        if (guard.q !== c.q) return;   // stepped down meanwhile
+        const known = now && now !== 'unknown';
+        let next = '';
+        if (!known && c.step !== 'setting it again') next = 'setting it again';
+        else if (known && c.step !== 'a seek in place') next = 'a seek in place';
+        log(c.vid + ': player is on ' + label(now || '?') + ', not ' + label(c.q) + ' (' + describe(player) + ')' +
+          (next ? ', trying ' + next : ', giving up'));
+        if (!next) return;
+        setQuality(player, c.q);
+        if (next === 'a seek in place') {
+          const t = player.getCurrentTime ? player.getCurrentTime() : 0;
+          if (player.seekTo) player.seekTo(t, true);
+        }
+        c.step = next;
+        check = c;
+        onPlaying(player);
+      } catch (e) { log('check failed', e); }
     }, 3000);
   }
   let ourCall = false;
@@ -237,23 +251,6 @@
       };
     });
   }
-  const statsLogged = new Set();
-  function logStats(player, vid) {
-    if (statsLogged.has(vid)) return;
-    statsLogged.add(vid);
-    try {
-      const st = player.getStatsForNerds && player.getStatsForNerds();
-      if (!st || typeof st !== 'object') { log(vid + ': no stats for nerds'); return; }
-      const keys = Object.keys(st);
-      const parts = keys.filter(function (k) { return /res|fmt|codec|bandwidth|quality|viewport|optimal/i.test(k); })
-        .map(function (k) {
-          let val = st[k];
-          if (val && typeof val === 'object') { try { val = JSON.stringify(val); } catch (e) { val = '[object]'; } }
-          return k + '=' + String(val).slice(0, 80);
-        });
-      log(vid + ': stats ' + (parts.join('; ') || '(no matching keys of ' + keys.slice(0, 25).join(',') + ')'));
-    } catch (e) { log(vid + ': stats failed', e); }
-  }
   // The decoded size changes when the player switches formats.
   let lastDims = '';
   document.addEventListener('resize', function (e) {
@@ -274,7 +271,11 @@
     const p = guard.player;
     if (!p || !eligible()) return;
     setTimeout(function () {
-      try { log(videoId(p) + ': ' + (fs ? 'entered' : 'left') + ' fullscreen 5 s ago (' + describe(p) + ')'); } catch (e) { /* ignore */ }
+      try {
+        const vid = videoId(p);
+        if (!vid || lastFs !== fs || !eligible()) return;   // already back, or left the video
+        log(vid + ': ' + (fs ? 'in' : 'out of') + ' fullscreen for 5 s (' + describe(p) + ')');
+      } catch (e) { /* ignore */ }
     }, 5000);
   }, 500);
 
@@ -295,28 +296,39 @@
   }, 500);
 
   // ---- Stall guard: the quality is locked, so if the network can't keep up the player
-  // won't step down by itself. Two rebuffers (not seeks) within a minute of starting ->
-  // one level lower, unless the user changed the quality in the meantime.
+  // won't step down by itself. Two rebuffers of 1 s or more within a minute of starting ->
+  // one level lower, not below FLOOR, unless the user changed the quality meanwhile.
+  // Waits in the first 3 s and after seeks don't count: those are startup and seek loading.
+  const FLOOR = 'hd720';
   document.addEventListener('seeking', function (e) {
     if (e.target === guard.video) guard.seekAt = performance.now();
   }, true);
+  let waitingAt = 0;
   document.addEventListener('waiting', function (e) {
     const v = e.target;
     if (v !== guard.video || !guard.player) return;
     const now = performance.now();
-    if (v.seeking || now - guard.seekAt < 1500 || now - guard.at > 60000) return;
+    if (v.seeking || now - guard.seekAt < 1500 || now - guard.at < 3000 || now - guard.at > 60000) return;
     if (guard.player.classList.contains('ad-showing')) return;
+    waitingAt = now;
+  }, true);
+  document.addEventListener('playing', function (e) {
+    if (e.target !== guard.video || !waitingAt) return;
+    const stalled = performance.now() - waitingAt;
+    waitingAt = 0;
+    if (stalled < 1000) return;
     if (++guard.stalls < 2) return;
     let cur = '';
     try { cur = guard.player.getPlaybackQuality(); } catch (err) { return; }
     if (cur !== guard.q) return;   // the user picked something else
+    if (ORDER.indexOf(cur) >= ORDER.indexOf(FLOOR)) return;
     let levels = [];
     try { levels = guard.player.getAvailableQualityLevels() || []; } catch (err) { return; }
     const lower = pick(ORDER[ORDER.indexOf(cur) + 1], levels);
     if (!lower) return;
-    log('rebuffered ' + guard.stalls + 'x at ' + label(cur) + ', stepping down to ' + label(lower));
+    log('rebuffered ' + guard.stalls + 'x (last ' + Math.round(stalled) + ' ms) at ' + label(cur) + ', stepping down to ' + label(lower));
     setQuality(guard.player, lower);
-    guard.q = lower; guard.stalls = 0; guard.at = now;
+    guard.q = lower; guard.stalls = 0; guard.at = performance.now();
   }, true);
 
   log('loaded, network: ' + describeNet());
