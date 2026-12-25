@@ -38,7 +38,7 @@ tools/log_receiver.py   receives logs from the overlay's Send to PC button (run 
 
 SideStore installs updates and renews the 7-day signature on the phone itself. It takes one of the 3 app slots a free Apple ID gets.
 
-1. Install SideStore from the PC with [iloader](https://iloader.app/), following [SideStore's install guide](https://docs.sidestore.io/docs/installation/install). It also needs a loopback VPN on the phone and Wi-Fi.
+1. Install SideStore from the PC with [iloader](https://iloader.app/), following [SideStore's install guide](https://docs.sidestore.io/docs/installation/install). That guide uses LocalDevVPN, which was gone from the App Store in December 2026. If you can't get it, use WireGuard with the config SideStore exports: [steps](https://github.com/SideStore/SideStore/issues/1838#issuecomment-7972938358), which also cover the sign-in settings below. Installing and refreshing need that VPN on, and Wi-Fi.
 2. In SideStore, open **Sources**, tap **+** and add:
    ```
    https://github.com/laggED5443/better_yt/releases/latest/download/source.json
@@ -47,7 +47,7 @@ SideStore installs updates and renews the 7-day signature on the phone itself. I
 
 After that, each native change shows up as an update in **My Apps**. Use **Refresh All** there at least once every 7 days.
 
-**Sign-in fails (503, -29004, -45061)**: Apple keeps changing what it accepts from sideloading tools. As of December 2026, [this guide](https://github.com/SideStore/SideStore/issues/1790) has the working settings. Sideloadly below doesn't depend on SideStore.
+**Sign-in fails (503, -29004, -45061)**: Apple keeps changing what it accepts from sideloading tools. The same [steps](https://github.com/SideStore/SideStore/issues/1838#issuecomment-7972938358) (from 15 on) worked for others in December 2026, though not for everyone. Sideloadly below doesn't depend on SideStore.
 
 ## Installing with Sideloadly
 
