@@ -9,9 +9,16 @@ on:
       - '**.md'
   workflow_dispatch:
 
+# To publish the release SideStore updates from.
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: macos-latest
+    env:
+      # SideStore only offers an update when this is higher than the installed version.
+      VERSION: 1.0.${{ github.run_number }}
     steps:
       - uses: actions/checkout@v4
 
@@ -24,7 +31,7 @@ jobs:
       - name: Generate Xcode project
         run: xcodegen generate
 
-      - name: Build (unsigned; Sideloadly signs it)
+      - name: Build (unsigned; SideStore or Sideloadly signs it)
         run: |
           set -o pipefail
           xcodebuild \
@@ -34,6 +41,7 @@ jobs:
             -sdk iphoneos \
             -destination 'generic/platform=iOS' \
             -derivedDataPath build \
+            MARKETING_VERSION="$VERSION" CURRENT_PROJECT_VERSION="$GITHUB_RUN_NUMBER" \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
             build
 
@@ -48,3 +56,14 @@ jobs:
           name: BetterYT-ipa
           path: BetterYT.ipa
           retention-days: 30
+
+      # The phone's source URL is releases/latest/download/source.json, so it always gets the newest.
+      - name: Publish release for SideStore
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp App/Assets.xcassets/AppIcon.appiconset/icon.png icon.png
+          notes="$(git log -1 --format=%s)"
+          python3 tools/make_source.py BetterYT.ipa "$GITHUB_REPOSITORY" "v$VERSION" "$notes" > source.json
+          gh release create "v$VERSION" BetterYT.ipa source.json icon.png \
+            --target "$GITHUB_SHA" --title "BetterYT $VERSION" --notes "$notes" --latest

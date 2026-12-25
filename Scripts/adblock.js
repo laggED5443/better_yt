@@ -1,5 +1,5 @@
 // adblock.js: layers 2 and 3 of ad blocking. Layer 1 (network blocking) is
-// App/ContentRules.json.
+// Scripts/ContentRules.json.
 //
 // Layer 2: strip ad data out of YouTube's own JSON before the player or feed reads it.
 // Layer 3: if an ad still starts playing, mute it, fast-forward it and press "Skip".
@@ -135,7 +135,7 @@
   trap('ytInitialPlayerResponse');
   trap('ytInitialData');
 
-  // --- Ad/tracking requests. App/ContentRules.json blocks these at the network level, which
+  // --- Ad/tracking requests. Scripts/ContentRules.json blocks these at the network level, which
   // makes the request fail. The player seems to wait several seconds (or forever) after an
   // ad when its ad pings fail, so answer them here with an empty "204 No Content" before
   // they reach the blocker (the first 3 per URL are logged).

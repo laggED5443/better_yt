@@ -101,8 +101,9 @@ final class BrowserViewController: UIViewController {
     }
 
     private func start() async {
-        await installContentRules()
-        install(await loader.load())
+        let scripts = await loader.load()
+        await installContentRules(scripts.rules)
+        install(scripts)
         ready = true
         webView.load(URLRequest(url: pendingURL ?? Self.home))
         pendingURL = nil
@@ -115,23 +116,29 @@ final class BrowserViewController: UIViewController {
     }
 
     /// Layer 1 of ad blocking: network requests to ad endpoints are refused.
-    private func installContentRules() async {
-        guard let url = Bundle.main.url(forResource: "ContentRules", withExtension: "json"),
-              let json = try? String(contentsOf: url, encoding: .utf8) else {
-            DebugLog.shared.add("ContentRules.json missing from bundle")
-            return
+    /// The list is hot-reloaded with the scripts; one that doesn't compile falls back to the
+    /// bundled copy, so a bad push can't switch this layer off.
+    private func installContentRules(_ json: String) async {
+        var list = await compileContentRules(json)
+        if list == nil {
+            DebugLog.shared.add("using bundled content rules")
+            list = await compileContentRules(loader.loadBundled().rules)
         }
-        let list: WKContentRuleList? = await withCheckedContinuation { cont in
+        guard let list else { return }
+        let ucc = webView.configuration.userContentController
+        ucc.removeAllContentRuleLists()
+        ucc.add(list)
+        DebugLog.shared.add("content rules installed")
+    }
+
+    private func compileContentRules(_ json: String) async -> WKContentRuleList? {
+        await withCheckedContinuation { cont in
             WKContentRuleListStore.default().compileContentRuleList(
                 forIdentifier: "byt-rules", encodedContentRuleList: json
             ) { list, error in
                 if let error { DebugLog.shared.add("content rules failed: \(error.localizedDescription)") }
                 cont.resume(returning: list)
             }
-        }
-        if let list {
-            webView.configuration.userContentController.add(list)
-            DebugLog.shared.add("content rules installed")
         }
     }
 
@@ -168,7 +175,9 @@ final class BrowserViewController: UIViewController {
 
     private func reloadScripts() {
         Task {
-            install(await loader.load())
+            let scripts = await loader.load()
+            await installContentRules(scripts.rules)
+            install(scripts)
             webView.reload()
         }
     }

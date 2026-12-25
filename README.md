@@ -15,32 +15,48 @@ This app is for personal use only and is sideloaded. It is not on the App Store.
 
 ## How it's built
 
-There is no Mac involved. GitHub Actions builds an unsigned `.ipa` on a macOS runner, then [Sideloadly](https://sideloadly.io) on Windows signs it with a free Apple ID and installs it on the phone.
+There is no Mac involved. GitHub Actions builds an unsigned `.ipa` on a macOS runner and publishes it as a [release](https://github.com/laggED5443/better_yt/releases). [SideStore](https://sidestore.io) on the phone, or [Sideloadly](https://sideloadly.io) on Windows, signs it with a free Apple ID and installs it.
 
 ```
 App/                    Swift: web view shell, rotation, script loader, debug overlay, deep links
-App/ContentRules.json   network blocklist (ad blocking layer 1)
 Scripts/                JavaScript injected into YouTube. Hot-reloaded from GitHub at launch.
   bridge.js             sends console output to the debug overlay; keeps the theme in sync with iOS
   adblock.js            ad blocking layers 2 + 3
   fullscreen.js         fake fullscreen that keeps YouTube's controls, swipe gestures, Shorts and feed fixes
   background.js         background playback: audio when away or locked, and the PiP button
   quality.js            picks the video quality from the connection type and speed
+  ContentRules.json     network blocklist (ad blocking layer 1)
   version.txt           bump this whenever you change a script
 project.yml             XcodeGen spec (the .xcodeproj is generated in CI)
 tools/make_icon.py      draws the app icon (run in CI)
+tools/make_source.py    writes the SideStore source for each release (run in CI)
 tools/log_receiver.py   receives logs from the overlay's Send to PC button (run in WSL)
 .github/workflows/      the CI build; script-only and .md changes don't trigger it
 ```
 
-## Installing
+## Installing with SideStore
+
+SideStore installs updates and renews the 7-day signature on the phone itself. It takes one of the 3 app slots a free Apple ID gets.
+
+1. Install SideStore from the PC with [iloader](https://iloader.app/), following [SideStore's install guide](https://docs.sidestore.io/docs/installation/install). It also needs a loopback VPN on the phone and Wi-Fi.
+2. In SideStore, open **Sources**, tap **+** and add:
+   ```
+   https://github.com/laggED5443/better_yt/releases/latest/download/source.json
+   ```
+3. Install BetterYT from that source. If a second BetterYT icon appears, SideStore signed it under a different app ID than Sideloadly did: sign in to YouTube in the new one, then delete the old one.
+
+After that, each native change shows up as an update in **My Apps**. Use **Refresh All** there at least once every 7 days.
+
+**Sign-in fails (503, -29004, -45061)**: Apple keeps changing what it accepts from sideloading tools. As of December 2026, [this guide](https://github.com/SideStore/SideStore/issues/1790) has the working settings. Sideloadly below doesn't depend on SideStore.
+
+## Installing with Sideloadly
 
 One-time setup on Windows:
 1. Install **iTunes** and **iCloud**, using the versions downloaded from apple.com, not the Microsoft Store versions. Sideloadly needs them.
 2. Install **Sideloadly**.
 
 Each install:
-1. On GitHub, open **Actions → Build IPA → the latest successful run** and download the **BetterYT-ipa** artifact. Unzip it to get `BetterYT.ipa`.
+1. Download [BetterYT.ipa](https://github.com/laggED5443/better_yt/releases/latest/download/BetterYT.ipa) from the latest release.
 2. Plug in the iPhone and open Sideloadly. Drop in the `.ipa`, enter your Apple ID and press **Start**.
 3. First time only:
    - iPhone **Settings → Privacy & Security → Developer Mode → On** (the phone restarts).

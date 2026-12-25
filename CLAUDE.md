@@ -4,7 +4,7 @@ BetterYT is a personal, sideloaded iOS app that wraps m.youtube.com in a WKWebVi
 
 ## Hard constraints
 - **There is no Mac.** The user is on Windows + WSL. Swift is compiled **only by GitHub Actions** (`.github/workflows/build.yml`), so Swift changes can't be verified locally. Write Swift conservatively and say plainly that it hasn't been compiled. If a build fails, ask the user for the Actions log.
-- **Signing:** CI builds unsigned; the user installs with Sideloadly on a **free Apple ID** (7-day expiry, at most 3 apps, 10 app IDs per week). Avoid extra targets (extensions, widgets): each costs an app ID.
+- **Signing:** CI builds unsigned; CI publishes each build as a GitHub Release with a SideStore source (`tools/make_source.py`), and the user updates from SideStore or, as a fallback, installs with Sideloadly, on a **free Apple ID** (7-day expiry, at most 3 apps, 10 app IDs per week). Avoid extra targets (extensions, widgets): each costs an app ID.
 - **Target:** iPhone only, deployment target iOS 17; the user's phone runs iOS 27.
 - **Generated files:** `project.yml` is the XcodeGen spec; the `.xcodeproj` and the app icon (`tools/make_icon.py`) are generated in CI. New Swift files go under `App/`.
 - **Privacy:** never write the user's email address into any file, commit, or command. The user sets git `user.email` themselves.
@@ -12,7 +12,7 @@ BetterYT is a personal, sideloaded iOS app that wraps m.youtube.com in a WKWebVi
 ## Layout
 - `App/BrowserViewController.swift`: WKWebView host (Safari UA for Google sign-in, navigation policy, fullscreen/orientation, theme, debug-overlay gesture, `byt` message handler).
 - `App/ScriptLoader.swift`: looks up main's latest commit SHA via the GitHub API and loads `Scripts/` from `raw.githubusercontent.com/laggED5443/better_yt/<sha>/Scripts/` (a fresh URL, so no raw CDN lag); falls back to `/main/` (cached up to 5 min), then the cached copy, then the bundled one.
-- `App/DebugOverlay.swift` (log, Reload scripts, Bundled toggle, Send to PC via `App/LogSender.swift` to `tools/log_receiver.py`), `App/AppDelegate.swift` (includes `betteryt://` deep links), `App/ContentRules.json` (ad blocking layer 1: network blocklist).
+- `App/DebugOverlay.swift` (log, Reload scripts, Bundled toggle, Send to PC via `App/LogSender.swift` to `tools/log_receiver.py`), `App/AppDelegate.swift` (includes `betteryt://` deep links).
 - `README.md`: user-facing install steps and where to look when YouTube changes. Keep it in step with behavior changes.
 - `Scripts/`, injected at document start into the main frame, in this order:
   - `bridge.js`: console → native logging (`__bytLog`, `__bytSend`), a `byt-navigate` window event on `pushState`/`replaceState` (the other scripts listen for it plus `popstate`), and system theme sync via the `PREF` cookie plus a reload.
@@ -20,6 +20,7 @@ BetterYT is a personal, sideloaded iOS app that wraps m.youtube.com in a WKWebVi
   - `background.js`: background playback. Hides page visibility changes from YouTube (our scripts use `__bytHidden()` and the `byt-visibility` window event), adds a PiP button next to the player's settings gear (`.player-settings-icon`, `/watch` only; a PiP started there stays open inside the app but returns to the player once the app comes back from the background), resumes a video paused within 4 s of leaving the foreground. Leaving the app doesn't start PiP by itself (see Pitfalls).
   - `fullscreen.js`: CSS fake fullscreen that keeps YouTube's controls, swipe gestures, Shorts first-frame cover, Home and Subscriptions feed cache and scroll restore.
   - `quality.js`: on a `/watch` or fullscreen video start, picks 1440p/1080p/720p via `setPlaybackQualityRange` from the connection (native `window.__bytNet({type, expensive, constrained})` from `NWPathMonitor`, preset as `__BYT_NET`) and the speed: YouTube's own estimate (`yt-player-bandwidth`, one for all connections), filed per connection type in localStorage `bytSpeed` only when it changes or is newer than the switch to that connection. Resource Timing can't measure it: WebKit hides googlevideo's response sizes. Steps down after two rebuffers of 1 s or more, not below 720p. Skips Shorts.
+  - `ContentRules.json`: ad blocking layer 1, the network blocklist. Hot-reloaded with the scripts; if it doesn't compile, the app uses its bundled copy.
   - `version.txt`: shown in the debug overlay.
 
 ## Native ↔ JS messages
@@ -45,10 +46,10 @@ One handler: `window.webkit.messageHandlers.byt.postMessage({type, ...})` with t
 
 ## Workflow rules
 - **Commit and push directly to `main`, not to a feature branch.** The app only loads scripts from `main` and CI builds from it, so work on a branch never reaches the phone. No pull requests.
-- **Most fixes belong in `Scripts/`.** Script changes are hot-reloaded without a rebuild. **Always bump `Scripts/version.txt` when changing any script.** The user pushes to `main` and relaunches (scripts are fetched by commit SHA, so there's no raw-file cache wait). Native changes trigger a CI build and need a Sideloadly reinstall.
+- **Most fixes belong in `Scripts/`.** Script changes are hot-reloaded without a rebuild. **Always bump `Scripts/version.txt` when changing any script.** The user pushes to `main` and relaunches (scripts are fetched by commit SHA, so there's no raw-file cache wait). Native changes trigger a CI build and need an update in SideStore (or a Sideloadly reinstall). CI sets the version to `1.0.<run number>`; SideStore ignores a build whose version isn't higher.
 - Keep scripts plain ES2017-ish JS with no build step: an idempotency guard (`window.__bytXxx`), try/catch around risky code, logging through `__bytLog` with a `[name]` prefix.
 - Comments explain why, not which version changed what; that history is in git.
-- Before every script push, load Node (`. ~/.nvm/nvm.sh`) and run `node --check` on each file in `Scripts/`; a syntax error silently disables that whole script on the phone.
+- Before every script push, load Node (`. ~/.nvm/nvm.sh`) and run `node --check` on each `.js` file in `Scripts/` (and check that `ContentRules.json` parses); a syntax error silently disables that whole script on the phone.
 - Diagnosis happens on the phone: ask the user to open the debug overlay (three-finger tap) and tap **Send to PC**, then read `logs/latest.log` (earlier uploads are `logs/<timestamp>.log`). That needs `tools/log_receiver.py` running in WSL; if `logs/` is missing or stale, ask the user to start it, or fall back to Copy.
 
 ## Out of scope for v1 (possible later work)
